@@ -1,0 +1,291 @@
+/*
+ * XHS Helper Inline Buttons · 样式
+ * 注入到小红书原生 UI 的内嵌「采集」按钮（评审稿 §10）
+ * 视觉规则：Claude Cream 暖象牙底 + 琥珀字，不打破原生布局
+ * class 前缀 `xhs-helper-inline-` 防止与小红书原生样式冲突
+ */
+
+.xhs-helper-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f8f7f2;
+  color: #8a5a12;
+  border: 1px solid #d8d2c3;
+  border-radius: 8px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  margin-left: 10px;
+  vertical-align: middle;
+  transition: background-color 0.15s ease, border-color 0.15s ease,
+              color 0.15s ease, transform 0.12s ease;
+  /* 避免被小红书原生 button reset 污染 */
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+
+.xhs-helper-inline-btn:hover {
+  background: #eadfc8;
+  border-color: #b7791f;
+}
+
+.xhs-helper-inline-btn:active {
+  background: #e6d7b7;
+  transform: scale(0.96);
+}
+
+.xhs-helper-inline-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.xhs-helper-inline-btn--success {
+  background: #dce8d6;
+  color: #4b6f3d;
+  border-color: #4b6f3d;
+}
+
+.xhs-helper-inline-btn--success:hover {
+  background: #dce8d6;
+}
+
+.xhs-helper-inline-icon {
+  font-size: 12px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.xhs-helper-inline-label {
+  pointer-events: none;
+}
+
+/*
+ * feed 顶部 toolbar 包装容器
+ * 用一个独立的 toolbar 避免直接污染 feed 网格
+ */
+.xhs-helper-inline-feed-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 8px 0;
+  margin-bottom: 4px;
+}
+
+.xhs-helper-inline-feed-toolbar .xhs-helper-inline-btn {
+  margin-left: 0;
+}
+
+/*
+ * 笔记详情弹窗 / 博主资料 · 按钮组（multi 注入）
+ * 视觉克制：去分隔栏 + 小尺寸 + 半透明品牌色，不抢小红书原生 UI 焦点
+ *
+ * 布局加固（2026-05-12）：
+ *   - width/flex-basis 100% → 强制独占一行，避免被父级 flex 横向挤压（与"猜你想搜"等并列）
+ *   - position:relative + z-index:5 → 防止被 sticky 元素覆盖
+ *   - clear:both → 老页面 float layout 的兜底
+ */
+.xhs-helper-inline-note-actions {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 4px !important;
+  padding: 4px 0 !important;
+  margin: 8px 0 !important;
+  width: 100% !important;
+  min-width: 100% !important;
+  flex-basis: 100% !important;
+  box-sizing: border-box !important;
+  position: relative !important;
+  z-index: 100 !important;
+  clear: both !important;
+}
+
+.xhs-helper-inline-note-actions .xhs-helper-inline-btn {
+  margin-left: 0;
+}
+
+.xhs-helper-inline-btn--multi {
+  padding: 3px 9px;
+  font-size: 11px;
+  background: #f8f7f2;
+  color: #8a5a12;
+  border-color: #e5e0d4;
+  border-radius: 6px;
+}
+
+.xhs-helper-inline-btn--multi:hover {
+  background: #eadfc8;
+  border-color: #b7791f;
+}
+
+.xhs-helper-inline-btn--multi:active {
+  background: #e6d7b7;
+}
+
+.xhs-helper-inline-btn--multi.xhs-helper-inline-btn--success {
+  background: #dce8d6;
+  color: #4b6f3d;
+  border-color: #4b6f3d;
+}
+
+/*
+ * 媒体角标（A1/A2 · 单图/单视频下载按钮）
+ * 注入到笔记详情页每张图片 / 视频的父容器右下角；
+ * 视觉规则：半透明深底 + 白色下载箭头，常驻显示，hover 高亮
+ */
+.xhs-helper-media-host {
+  position: relative;
+}
+
+.xhs-helper-media-download-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 999;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(42, 43, 42, 0.86);
+  color: #fff8f3;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  transition: background 0.15s ease, transform 0.15s ease;
+  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.xhs-helper-media-download-btn:hover {
+  background: #b7791f;
+  transform: scale(1.05);
+}
+
+.xhs-helper-media-download-btn:active {
+  transform: scale(0.95);
+}
+
+.xhs-helper-media-download-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.xhs-helper-media-download-btn--success {
+  background: #4b6f3d;
+}
+
+.xhs-helper-media-download-btn__icon {
+  font-size: 16px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* Toast：采集反馈悬浮在页面右上角 */
+.xhs-helper-toast {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  background: #29271d;
+  color: #f8f7f2;
+  padding: 10px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  z-index: 2147483647;
+  max-width: 360px;
+  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  pointer-events: none;
+}
+
+.xhs-helper-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.xhs-helper-toast--success {
+  background: #4b6f3d;
+}
+
+.xhs-helper-toast--error {
+  background: #7c1b13;
+}
+
+.xhs-helper-toast-title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 2px;
+}
+
+.xhs-helper-toast-desc {
+  font-size: 12px;
+  opacity: 0.9;
+  line-height: 1.4;
+}
+
+/*
+ * 兜底提示气泡（锚点连续 N 次找不到时弹出）
+ * 视觉：贴顶居中，黄底深字，可关闭
+ * z-index 与悬浮球同层，确保不被业务遮挡
+ */
+.xhs-helper-inline-fallback-tip {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 480px;
+  z-index: 2147483646;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #eee1bd;
+  border: 1px solid #b7791f;
+  color: #70470e;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.xhs-helper-inline-fallback-tip-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.xhs-helper-inline-fallback-tip-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.xhs-helper-inline-fallback-tip-close {
+  background: transparent;
+  border: none;
+  color: #70470e;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+  padding: 0 4px;
+  font-family: inherit;
+}
+
+.xhs-helper-inline-fallback-tip-close:hover {
+  color: #29271d;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xhs-helper-inline-btn,
+  .xhs-helper-media-download-btn,
+  .xhs-helper-toast {
+    transition-duration: 0.01ms;
+  }
+}

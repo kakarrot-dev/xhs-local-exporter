@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>XHS Helper · 本地采集</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="sidebar-app">
+    <!-- ① 产品栏 -->
+    <header id="product-bar" class="sidebar-section product-bar">
+      <!-- 由 renderProductBar 渲染 -->
+    </header>
+
+    <!-- ② 状态条 -->
+    <section id="status-bar" class="sidebar-section status-bar" aria-label="当前页面状态">
+      <!-- 由 renderStatusBar 渲染 -->
+    </section>
+
+    <!-- ③ 控制台区 -->
+    <section id="console-area" class="sidebar-section console-area" aria-label="采集控制台">
+      <!-- 由 renderConsoleArea 渲染 -->
+    </section>
+
+    <!-- ④ 列表工具栏 -->
+    <section id="list-toolbar" class="list-toolbar" aria-label="列表工具栏">
+      <!-- 由 renderListToolbar 渲染 -->
+    </section>
+
+    <!-- ④b 列表上方控制条（empty-page / search-page：采集数量输入 + 风控提示） -->
+    <section id="list-top-actions" class="list-top-actions" aria-label="列表上方采集设置" hidden>
+      <!-- 由 renderListTopActions 渲染 -->
+    </section>
+
+    <!-- ⑤ 中转站列表 -->
+    <section id="mid-station-list" class="list-area" aria-label="中转站列表">
+      <!-- 由 renderMidStationList 渲染 -->
+    </section>
+
+    <!-- ⑥ 底部 CTA -->
+    <footer id="bottom-cta" class="bottom-cta" aria-label="底部操作">
+      <!-- 由 renderBottomCTA 渲染 -->
+    </footer>
+  </div>
+
+  <!-- 顶部 Banner（错误 / 离线 / toast） -->
+  <div id="top-banner" class="top-banner" hidden></div>
+
+  <!-- ExportModal 容器 -->
+  <div id="export-modal" class="modal-overlay" hidden>
+    <div class="modal-mock" role="dialog" aria-labelledby="export-modal-title">
+      <h4 id="export-modal-title">选择导出格式</h4>
+      <p id="export-modal-desc">将选中的数据导出到本地文件。</p>
+      <div id="export-options" class="export-options">
+        <!-- 由 renderExportModal 渲染 4 张卡片 -->
+      </div>
+      <p class="help-text export-hint">批量导出的图片和视频以原始链接保存；单篇笔记可另行打包媒体文件。</p>
+      <div class="modal-actions">
+        <button id="export-modal-cancel" class="btn-secondary-mini">取消</button>
+        <button id="export-modal-confirm" class="btn-primary-mini">下载</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 确认弹窗（清空 / 导出全部） -->
+  <div id="confirm-modal" class="modal-overlay" hidden>
+    <div class="modal-mock" role="dialog" aria-labelledby="confirm-modal-title">
+      <h4 id="confirm-modal-title">确认</h4>
+      <p id="confirm-modal-desc"></p>
+      <div class="modal-actions">
+        <button id="confirm-modal-cancel" class="btn-secondary-mini">取消</button>
+        <button id="confirm-modal-confirm" class="btn-primary-mini">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settings-modal" class="modal-overlay" hidden>
+    <div class="modal-mock" role="dialog" aria-labelledby="settings-modal-title">
+      <h4 id="settings-modal-title">采集数量设置</h4>
+      <p class="settings-modal-desc">为三种场景分别设置采集数量上限。所有页面内嵌按钮、悬浮球都会读取这里的设定。</p>
+      <div class="settings-rows">
+        <div class="settings-row-block">
+          <div class="settings-row">
+            <label for="settings-comment-count">
+              评论采集
+              <span class="settings-row-tip" title="默认 50 条 · 评论结构简单、单条耗时低，可一次多采。软上限 5000，超过提示分批；硬上限 9999。" aria-label="默认 50 条，软上限 5000，硬上限 9999">ⓘ</span>
+            </label>
+            <input id="settings-comment-count" type="text" class="input-mini" inputmode="numeric" />
+            <span class="settings-row-unit">条</span>
+          </div>
+          <p id="settings-comment-hint" class="settings-row-hint"></p>
+        </div>
+        <div class="settings-row-block">
+          <div class="settings-row">
+            <label for="settings-feed-count">
+              本页笔记（搜索 / 发现）
+              <span class="settings-row-tip" title="默认 20 篇 · 与小红书页面可见卡片对齐，避免触发风控。建议 ≤ 50 篇。" aria-label="默认 20 篇，建议不超过 50">ⓘ</span>
+            </label>
+            <input id="settings-feed-count" type="text" class="input-mini" inputmode="numeric" />
+            <span class="settings-row-unit">篇</span>
+          </div>
+          <p id="settings-feed-hint" class="settings-row-hint"></p>
+        </div>
+        <div class="settings-row-block">
+          <div class="settings-row">
+            <label for="settings-creator-count">
+              博主笔记
+              <span class="settings-row-tip" title="默认 20 篇 · 每篇都要打开详情页，耗时高、易触发限流。建议先 20 起步，再视需要分批扩量。" aria-label="默认 20 篇，每篇打开详情耗时较高">ⓘ</span>
+            </label>
+            <input id="settings-creator-count" type="text" class="input-mini" inputmode="numeric" />
+            <span class="settings-row-unit">篇</span>
+          </div>
+          <p id="settings-creator-hint" class="settings-row-hint"></p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="settings-modal-cancel" class="btn-secondary-mini">取消</button>
+        <button id="settings-modal-confirm" class="btn-primary-mini">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="../lib/jszip.min.js"></script>
+  <script src="save-manager.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

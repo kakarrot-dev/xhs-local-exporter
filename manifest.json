@@ -1,0 +1,73 @@
+{
+  "manifest_version": 3,
+  "name": "XHS Data Helper",
+  "version": "1.0.1",
+  "description": "小红书数据抓取助手 - 获取笔记、评论、账号信息",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "downloads",
+    "sidePanel",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://www.xiaohongshu.com/*",
+    "https://edith.xiaohongshu.com/*",
+    "https://*.xhscdn.com/*",
+    "https://ci.xiaohongshu.com/*"
+  ],
+  "action": {
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.xiaohongshu.com/*"],
+      "js": ["content/interceptor.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://www.xiaohongshu.com/*"],
+      "js": [
+        "content/processors/base.js",
+        "content/processors/factory.js",
+        "content/processors/search-suggest.js",
+        "content/processors/note-list.js",
+        "content/processors/user-profile.js",
+        "content/processors/user-notes.js",
+        "content/processors/note-detail.js",
+        "content/processors/comments.js",
+        "content/processors/sub-comments.js",
+        "content/extractor.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.xiaohongshu.com/*"],
+      "js": ["content/floatball.js", "content/inline-buttons.js", "content/active-collector.js"],
+      "css": ["content/inline-buttons.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/icon16.png", "icons/icon48.png", "icons/icon128.png"],
+      "matches": ["https://www.xiaohongshu.com/*"]
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

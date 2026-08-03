@@ -17,7 +17,7 @@
 
 XHS Data Helper is a local-first Chrome Manifest V3 extension. It collects public content that you explicitly select on Xiaohongshu pages and exports the results to local files.
 
-The extension does not require a separate account, provide cloud sync, or upload collected data to a third-party service. Data stays in the current browser session until you choose to export it.
+The extension does not provide a separate sign-in. It uses the Xiaohongshu account already signed in to your current browser. It does not provide cloud sync or upload collected data to a third-party service. Data stays in the current browser session until you choose to export it.
 
 > [!IMPORTANT]
 > This is an independent open-source project. It is not affiliated with, endorsed by, or authorized by Xiaohongshu or its related companies. Only collect and use content that you are legally allowed to access and save.
@@ -52,6 +52,26 @@ The extension does not require a separate account, provide cloud sync, or upload
 
 Xiaohongshu may change its pages and APIs at any time. If a collection entry point stops working, search the existing [Issues](https://github.com/kakarrot-dev/xhs-local-exporter/issues) before opening a new report.
 
+## Screenshots
+
+### Creator page detection
+
+The extension identifies the current creator and page type, then shows the available collection scope in the side panel.
+
+![XHS Data Helper empty staging area on a creator page](docs/screenshots/profile-page-empty-state.png)
+
+### Collection and staging
+
+Collected notes and creator details are grouped by type in the session staging area, where you can select, remove, or export them.
+
+![XHS Data Helper with collected notes and creator details](docs/screenshots/profile-page-collected-data.png)
+
+### Search result collection
+
+On a search result page, the extension identifies the current query and stores notes that you explicitly collect in the staging area.
+
+![XHS Data Helper collecting notes from search results](docs/screenshots/search-page-collected-data.png)
+
 ## Installation
 
 The repository uses plain JavaScript, HTML, and CSS. There is no build step, so Chrome can load the source directory directly.
@@ -76,6 +96,9 @@ After updating the code, reload the extension from `chrome://extensions/` and re
 3. Select the content you want from an inline button, the floating control, or the side panel.
 4. Wait for the task to finish and review the items in the staging area.
 5. Select the items to keep and export them in the required format.
+
+> [!WARNING]
+> The extension uses the Xiaohongshu account signed in to your current browser. Continuous scrolling, frequent actions, or large collection jobs in a short period may trigger platform safeguards. This can restrict access, require verification, or, in severe cases, lead to an account ban. Use smaller collection limits, work in batches, and leave time between jobs. Stop immediately if Xiaohongshu shows a CAPTCHA, access error, or risk-control warning. Do not keep retrying.
 
 The staging area uses `chrome.storage.session`. The browser may clear this data when the session ends, so export important items promptly.
 
@@ -146,7 +169,9 @@ The extension limits `host_permissions` to:
 │   ├── sidepanel.js         # UI state and interactions
 │   ├── sidepanel.css        # Claude Cream visual system
 │   └── save-manager.js      # Local file generation
-├── docs/images/             # README brand assets
+├── docs/
+│   ├── images/              # README brand assets
+│   └── screenshots/         # Feature screenshots
 ├── icons/                   # Chrome extension icons
 ├── lib/jszip.min.js         # ZIP generation dependency
 └── manifest.json

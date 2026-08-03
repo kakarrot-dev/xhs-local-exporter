@@ -17,7 +17,7 @@
 
 XHS Data Helper 是一个本地优先的 Chrome Manifest V3 扩展，用于采集用户在小红书网页中主动选择的公开内容，并导出为本地文件。
 
-扩展不需要额外账号，不提供远端同步，也不会把采集结果上传到第三方服务。数据暂存在当前浏览器会话中，只有用户主动操作时才会写入中转站或下载到本地。
+扩展不提供独立登录，直接使用当前浏览器中已经登录的小红书账号。扩展不提供远端同步，也不会把采集结果上传到第三方服务。数据暂存在当前浏览器会话中，只有用户主动操作时才会写入中转站或下载到本地。
 
 > [!IMPORTANT]
 > 本项目是独立开发的开源工具，与小红书及其关联公司无关，也未获得其认可或授权。请只处理你有权访问、保存和使用的内容。
@@ -52,6 +52,26 @@ XHS Data Helper 是一个本地优先的 Chrome Manifest V3 扩展，用于采�
 
 小红书的页面结构和接口可能随时变化。某个入口失效时，请先在 [Issues](https://github.com/kakarrot-dev/xhs-local-exporter/issues) 中搜索已有报告。
 
+## 效果展示
+
+### 博主主页识别
+
+扩展会识别当前博主和页面类型，并在侧边栏显示可采集的数据范围。
+
+![XHS Data Helper 在博主主页上的空中转站状态](docs/screenshots/profile-page-empty-state.png)
+
+### 数据采集与中转站
+
+采集完成后，笔记和博主资料会按类型进入会话中转站，可逐项选择、删除或统一导出。
+
+![XHS Data Helper 在博主主页上采集笔记和博主资料](docs/screenshots/profile-page-collected-data.png)
+
+### 搜索结果采集
+
+在搜索结果页中，扩展可以识别当前关键词，并将用户主动采集的笔记保存到中转站。
+
+![XHS Data Helper 在搜索结果页采集笔记](docs/screenshots/search-page-collected-data.png)
+
 ## 安装
 
 仓库使用原生 JavaScript、HTML 和 CSS，没有构建步骤，可以直接加载源码。
@@ -76,6 +96,9 @@ XHS Data Helper 是一个本地优先的 Chrome Manifest V3 扩展，用于采�
 3. 使用页面内采集按钮、悬浮球或侧边栏选择采集内容。
 4. 等待任务完成，检查侧边栏中转站里的条目。
 5. 选择需要保留的内容，然后导出所需格式。
+
+> [!WARNING]
+> 扩展使用当前浏览器中已经登录的小红书账号。短时间内连续滚动、频繁点击或大量采集可能触发平台风控，导致访问受限、要求验证，严重时可能封禁账号。请使用较小的采集数量，分批操作并留出间隔；出现验证码、访问异常或风控提示时，应立即停止采集，不要反复重试。
 
 中转站使用 `chrome.storage.session`。浏览器会话结束后，暂存数据可能被清除，请及时导出重要内容。
 
@@ -146,7 +169,9 @@ XHS Data Helper 是一个本地优先的 Chrome Manifest V3 扩展，用于采�
 │   ├── sidepanel.js         # 界面状态和交互
 │   ├── sidepanel.css        # Claude Cream 视觉样式
 │   └── save-manager.js      # 本地文件生成
-├── docs/images/             # README 品牌素材
+├── docs/
+│   ├── images/              # README 品牌素材
+│   └── screenshots/         # 功能效果截图
 ├── icons/                   # Chrome 扩展图标
 ├── lib/jszip.min.js         # ZIP 生成依赖
 └── manifest.json

@@ -40,6 +40,9 @@
   --error-bg: #f0d5d1;
   --on-primary: #fff8f3;
   --shadow-raised: 0 1px 3px rgba(41, 39, 29, 0.12), 0 8px 24px rgba(41, 39, 29, 0.07);
+  --shadow-button: 0 1px 2px rgba(41, 39, 29, 0.10), 0 3px 8px rgba(41, 39, 29, 0.05);
+  --shadow-button-hover: 0 2px 4px rgba(41, 39, 29, 0.12), 0 6px 14px rgba(41, 39, 29, 0.08);
+  --ease-out-quart: cubic-bezier(0.16, 1, 0.3, 1);
   --radius: 12px;
   --radius-sm: 8px;
   --radius-xs: 6px;
@@ -79,16 +82,22 @@ button {
   cursor: pointer;
   min-height: 40px;
   touch-action: manipulation;
-  transition: background-color 160ms ease, border-color 160ms ease,
-              color 160ms ease, transform 120ms ease, opacity 160ms ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 180ms var(--ease-out-quart),
+              border-color 180ms var(--ease-out-quart),
+              color 180ms var(--ease-out-quart),
+              box-shadow 180ms var(--ease-out-quart),
+              transform 140ms var(--ease-out-quart),
+              opacity 180ms var(--ease-out-quart);
 }
 
 button:disabled {
   cursor: not-allowed;
+  box-shadow: none;
 }
 
 button:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: translateY(1px) scale(0.98);
 }
 
 button:focus-visible,
@@ -173,6 +182,8 @@ a {
   color: var(--text-body);
   background: var(--surface);
   font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-button);
 }
 
 .settings-button:hover {
@@ -248,7 +259,9 @@ a {
   padding: 4px 12px;
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s;
+  min-height: 40px;
+  font-weight: 500;
+  box-shadow: var(--shadow-button);
 }
 
 .btn-pill:hover {
@@ -352,6 +365,9 @@ a {
   padding: 6px 14px;
   font-size: 12px;
   cursor: pointer;
+  min-height: 40px;
+  font-weight: 600;
+  box-shadow: 0 2px 7px rgba(183, 121, 31, 0.22);
 }
 
 .btn-primary-mini:hover {
@@ -372,6 +388,9 @@ a {
   padding: 6px 14px;
   font-size: 12px;
   cursor: pointer;
+  min-height: 40px;
+  font-weight: 500;
+  box-shadow: var(--shadow-button);
 }
 
 .btn-secondary-mini:hover {
@@ -557,6 +576,9 @@ a {
   padding: 3px 10px;
   font-size: 12px;
   cursor: pointer;
+  min-height: 40px;
+  font-weight: 500;
+  box-shadow: var(--shadow-button);
 }
 
 .list-warning-btn:hover {
@@ -656,17 +678,22 @@ a {
   cursor: pointer;
   font-size: 14px;
   padding: 0 6px;
-  background: none;
-  border: none;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-xs);
   flex-shrink: 0;
   min-width: 40px;
   min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 
 .del-btn:hover {
   color: var(--error);
-  background: var(--xhs-red-soft);
+  background: var(--error-bg);
+  border-color: color-mix(in srgb, var(--error) 42%, var(--border));
 }
 
 .empty-state {
@@ -710,7 +737,8 @@ a {
   border-radius: var(--radius-sm);
   cursor: pointer;
   font-family: inherit;
-  transition: background 0.15s ease;
+  min-height: 42px;
+  box-shadow: 0 2px 8px rgba(183, 121, 31, 0.22);
 }
 
 .empty-state-cta:hover {
@@ -783,7 +811,8 @@ a {
   background: var(--primary);
   border: 1px solid var(--primary) !important;
   color: var(--on-primary);
-  box-shadow: 0 2px 8px rgba(183, 121, 31, 0.22);
+  font-weight: 600 !important;
+  box-shadow: 0 2px 8px rgba(183, 121, 31, 0.24), 0 6px 18px rgba(183, 121, 31, 0.10);
 }
 
 .cta-download:hover:not(:disabled) {
@@ -850,7 +879,7 @@ a {
   cursor: pointer;
   font-family: inherit;
   vertical-align: middle;
-  transition: background 0.15s ease;
+  min-height: 36px;
 }
 
 .top-banner-action:hover {
@@ -1001,7 +1030,8 @@ a {
   cursor: pointer;
   text-align: center;
   background: var(--surface);
-  transition: border-color 0.15s, background 0.15s;
+  min-height: 72px;
+  box-shadow: var(--shadow-button);
 }
 
 .export-option:hover {
@@ -1079,6 +1109,22 @@ a {
 }
 
 @media (hover: hover) {
+  .settings-button:hover,
+  .btn-pill:hover,
+  .btn-primary-mini:hover:not(:disabled),
+  .btn-secondary-mini:hover:not(:disabled),
+  .list-warning-btn:hover:not(:disabled),
+  .empty-state-cta:hover:not(:disabled),
+  .cta-download:hover:not(:disabled),
+  .export-option:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-button-hover);
+  }
+
+  .del-btn:hover:not(:disabled) {
+    transform: scale(1.04);
+  }
+
   .list-item:hover,
   .list-group-header:hover,
   .btn-secondary-mini:hover,
@@ -1096,5 +1142,10 @@ a {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+  }
+
+  button:active:not(:disabled),
+  button:hover:not(:disabled) {
+    transform: none !important;
   }
 }

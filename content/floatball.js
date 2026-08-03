@@ -185,6 +185,7 @@
     el.className = 'xhs-helper-fb-ball';
     el.setAttribute('role', 'button');
     el.setAttribute('aria-label', '小红书助手');
+    el.setAttribute('tabindex', '0');
 
     const label = document.createElement('span');
     label.className = 'xhs-helper-fb-ball-label';
@@ -244,11 +245,14 @@
   box-shadow: 0 4px 12px rgba(183, 121, 31, 0.28);
   user-select: none;
   touch-action: none;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
   font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 .xhs-helper-fb-ball:hover {
-  transform: scale(1.05);
+  transform: translateY(-1px) scale(1.03);
   background: #9f6819;
   box-shadow: 0 6px 16px rgba(183, 121, 31, 0.36);
 }
@@ -256,6 +260,13 @@
   cursor: grabbing;
   transform: scale(1.08);
   box-shadow: 0 10px 24px rgba(183, 121, 31, 0.42);
+}
+.xhs-helper-fb-ball:focus-visible,
+.xhs-helper-fb-pill:focus-visible,
+.xhs-helper-fb-open-sidebar:focus-visible,
+.xhs-helper-fb-hint-close:focus-visible {
+  outline: 2px solid #b7791f;
+  outline-offset: 3px;
 }
 .xhs-helper-fb-ball-label {
   pointer-events: none;
@@ -364,24 +375,38 @@
   color: #8a5a12;
   border: 1px solid #d8d2c3;
   border-radius: 8px;
-  padding: 5px 12px;
+  min-height: 40px;
+  padding: 7px 13px;
   font-size: 12px;
   cursor: pointer;
   font-weight: 500;
-  transition: background-color 0.15s ease, border-color 0.15s ease,
-              color 0.15s ease, transform 0.12s ease;
+  box-shadow: 0 1px 2px rgba(41, 39, 29, 0.10), 0 3px 8px rgba(41, 39, 29, 0.05);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+              opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
   font-family: inherit;
 }
 .xhs-helper-fb-pill:hover {
   background: #eadfc8;
   border-color: #b7791f;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(41, 39, 29, 0.12), 0 7px 16px rgba(41, 39, 29, 0.08);
 }
 .xhs-helper-fb-pill:active {
   background: #e6d7b7;
-  transform: scale(0.96);
+  transform: translateY(1px) scale(0.98);
 }
 .xhs-helper-fb-pill:disabled {
-  opacity: 0.5;
+  color: #8d8575;
+  background: #f0eee6;
+  border-color: #e5e0d4;
+  box-shadow: none;
+  opacity: 0.78;
   cursor: not-allowed;
 }
 .xhs-helper-fb-pill.is-success {
@@ -403,15 +428,27 @@
   background: none;
   border: 1px solid #b7791f;
   color: #8a5a12;
-  padding: 8px;
+  min-height: 42px;
+  padding: 9px 12px;
   border-radius: 8px;
   cursor: pointer;
   font-size: 12px;
   text-align: center;
   font-family: inherit;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(41, 39, 29, 0.10), 0 3px 8px rgba(41, 39, 29, 0.05);
+  touch-action: manipulation;
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .xhs-helper-fb-open-sidebar:hover {
   background: #eadfc8;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(41, 39, 29, 0.12), 0 7px 16px rgba(41, 39, 29, 0.08);
+}
+.xhs-helper-fb-open-sidebar:active {
+  transform: translateY(1px) scale(0.98);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -419,6 +456,15 @@
   .xhs-helper-fb-hint,
   .xhs-helper-fb-pill {
     transition-duration: 0.01ms;
+  }
+
+  .xhs-helper-fb-ball:hover,
+  .xhs-helper-fb-ball.is-dragging,
+  .xhs-helper-fb-pill:hover,
+  .xhs-helper-fb-pill:active,
+  .xhs-helper-fb-open-sidebar:hover,
+  .xhs-helper-fb-open-sidebar:active {
+    transform: none;
   }
 }
 `;
@@ -600,6 +646,16 @@
   function onBallContextMenu(e) {
     e.preventDefault();
     openSidePanel();
+  }
+
+  /**
+   * 键盘操作：Enter / Space 展开快捷面板，避免悬浮球只能用鼠标操作。
+   * @param {KeyboardEvent} e
+   */
+  function onBallKeyDown(e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    togglePanel();
   }
 
   // ============================================================
@@ -946,9 +1002,12 @@
    * @param {Object} context
    */
   function applyPageType(pageType, context) {
-    const changed = pageType !== state.pageType;
+    const nextContext = context || {};
+    const changed = pageType !== state.pageType
+      || nextContext.creatorNickname !== state.pageContext.creatorNickname
+      || nextContext.searchKeyword !== state.pageContext.searchKeyword;
     state.pageType = pageType;
-    state.pageContext = context || {};
+    state.pageContext = nextContext;
     if (changed && state.panelOpen) renderPanel();
   }
 
@@ -993,6 +1052,7 @@
 
   ball.addEventListener('mousedown', onBallMouseDown);
   ball.addEventListener('contextmenu', onBallContextMenu);
+  ball.addEventListener('keydown', onBallKeyDown);
   document.addEventListener('mousemove', onDocMouseMove);
   document.addEventListener('mouseup', onDocMouseUp);
 

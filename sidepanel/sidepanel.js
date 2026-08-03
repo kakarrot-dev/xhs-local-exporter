@@ -491,7 +491,11 @@
   function getStatusBarConfig() {
     const ctx = state.currentPage.context || {};
     const kw = ctx.searchKeyword || '';
-    const nickname = ctx.creatorNickname || ctx.userId || '';
+    // userId 是平台内部标识，不应作为用户可读名称展示。
+    // 昵称尚未从 userProfile 数据返回时保留通用的「博主主页」文案。
+    const nickname = typeof ctx.creatorNickname === 'string'
+      ? ctx.creatorNickname.trim()
+      : '';
     return {
       // empty-page / search-page：采集入口下沉到列表底部「采集本页笔记」（含数量输入），
       // 状态条只显示页面标签，避免与底部按钮重复 → 用户反馈两个按钮交互混乱
@@ -964,9 +968,10 @@
     }
     li.appendChild(titleWrap);
 
-    const delBtn = el('button', 'del-btn', '✕');
+    const delBtn = el('button', 'del-btn', '×');
     delBtn.type = 'button';
     delBtn.title = '删除';
+    delBtn.setAttribute('aria-label', '删除此条');
     delBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       onDeleteItem(item.id);

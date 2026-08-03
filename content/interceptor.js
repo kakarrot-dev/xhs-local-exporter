@@ -359,10 +359,15 @@ function extractInitialState() {
 
 // ========== 生命周期 ==========
 
-// 页面加载完成后尝试提取 SSR 数据，延迟等待 Vue hydration
+// DOMContentLoaded 时先同步提取：XHS hydration 可能很快清掉 __INITIAL_STATE__，
+// 延迟到 500ms 才读取会丢失首屏 feed。延时调用仅作为状态尚未就绪时的兜底。
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => setTimeout(extractInitialState, SSR_EXTRACT_DELAY));
+  document.addEventListener('DOMContentLoaded', () => {
+    extractInitialState();
+    setTimeout(extractInitialState, SSR_EXTRACT_DELAY);
+  });
 } else {
+  extractInitialState();
   setTimeout(extractInitialState, SSR_EXTRACT_DELAY);
 }
 

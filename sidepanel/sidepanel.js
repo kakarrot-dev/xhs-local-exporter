@@ -74,7 +74,7 @@
 
   /** 导出格式选项配置（与 save-manager.js 对应） */
   const EXPORT_FORMAT_OPTIONS = [
-    { value: 'zip', name: 'ZIP', desc: 'JSON + Markdown + 图片素材' },
+    { value: 'zip', name: 'ZIP', desc: 'JSON + Markdown + 媒体链接' },
     { value: 'json', name: 'JSON', desc: '纯结构化数据' },
     { value: 'md', name: 'Markdown', desc: '可读性最佳' },
     { value: 'txt', name: 'TXT', desc: '纯文本，最轻' },
@@ -99,6 +99,8 @@
       groupCollapsed: { note: false, creator: false, keyword: false },
     },
     modal: { type: 'none', payload: null },
+    // 采集来自任意页面入口；按来源标签页记录，避免切换页面后停止错误的任务。
+    collectionProgress: new Map(),
     consoleState: {
       // 三个场景独立的采集数量，统一在 ⚙ 设置 modal 中配置；跨入口通过三个 storage key 同步
       commentCount: DEFAULT_COMMENT_COUNT,
@@ -119,6 +121,9 @@
 
   /** banner 自动消失定时器 */
   let bannerTimer = null;
+
+  /** 防止较早的活动标签页查询晚到后覆盖新状态。 */
+  let pageRequestVersion = 0;
 
   // ==================== DOM 引用 ====================
 
@@ -145,6 +150,40 @@
    */
   function clearNode(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  // 对话框打开时接管焦点，关闭后返回原入口。
+  function showModal(modal, focusTarget) {
+    modal.returnFocus = document.activeElement;
+    modal.hidden = false;
+    modal.querySelector(focusTarget)?.focus();
+  }
+
+  function hideModal(modal) {
+    modal.hidden = true;
+    if (modal.returnFocus?.isConnected) modal.returnFocus.focus();
+    modal.returnFocus = null;
+  }
+
+  function bindModalKeyboard(modal, cancelSelector) {
+    modal.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        modal.querySelector(cancelSelector).click();
+      } else if (event.key === 'Tab') {
+        const focusable = Array.from(modal.querySelectorAll('button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])'));
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    });
   }
 
   /**
@@ -352,7 +391,7 @@
     modal.querySelector('#settings-feed-count').value = String(cs.feedCount);
     modal.querySelector('#settings-creator-count').value = String(cs.creatorCount);
     state.modal = { type: 'settings', payload: null };
-    modal.hidden = false;
+    showModal(modal, '#settings-comment-count');
     // 打开时刷新一次校验视觉态（颜色 + helper 文案）
     syncSettingsValidity();
   }
@@ -378,8 +417,9 @@
       return { kind: 'soft', hint: `${n} 条偏多，本页笔记受风控影响较大，建议 ≤ ${PAGE_NOTES_SOFT_MAX}` };
     }
     if (scope === 'creator' && n > 100) {
-      return { kind: 'soft', hint: `${n} 篇偏多，每篇要打开详情，预估 ${computeEstimateText(n)}` };
+      return { kind: 'soft', hint: `${n} 条偏多；博主笔记含内容采集需逐篇打开，预估 ${computeEstimateText(n)}` };
     }
+    if (scope === 'creator') return { kind: 'ok', hint: `博主笔记含内容采集预估 ${computeEstimateText(n)}` };
     return { kind: 'ok', hint: `预估 ${computeEstimateText(n)} · 间隔档位 ${computeIntervalTier(n)}` };
   }
 
@@ -421,7 +461,7 @@
    */
   function closeSettingsModal() {
     state.modal = { type: 'none', payload: null };
-    if (dom.settingsModal) dom.settingsModal.hidden = true;
+    if (dom.settingsModal) hideModal(dom.settingsModal);
   }
 
   /**
@@ -540,7 +580,8 @@
     if (cfg.unsupported) {
       const hint = el('div', 'help-text-inline');
       hint.appendChild(document.createTextNode('前往 '));
-      const link = el('a', null, '小红书发现页 / 搜索页 / 笔记 / 个人主页');
+      const link = el('button', 'inline-link', '小红书发现页');
+      link.type = 'button';
       link.addEventListener('click', () => {
         chrome.tabs.create({ url: 'https://www.xiaohongshu.com/explore' });
       });
@@ -596,39 +637,53 @@
         } else {
           showBanner('info', '当前页暂无下拉词候选，请先在搜索框输入');
         }
-      } else {
-        showBanner('info', '已触发采集，结果将自动入中转站');
       }
     } else {
-      showBanner('error', '采集请求失败，请稍后重试');
+      showBanner('error', resp?.error || '采集请求失败，请稍后重试');
     }
   }
 
   // ==================== ③ 控制台区 ====================
 
-  /**
-   * 渲染控制台区域（按当前页面类型切换子控制台）
-   * - note-detail → 评论控制台
-   * - profile → 博主笔记控制台
-   * - 其他 → 隐藏整个控制台区（搜索页的下拉词采集走顶部状态栏「采下拉词」按钮，
-   *   已采内容直接在下方中转站列表显示，不再单独渲染下拉词控制台）
-   */
+  /** 正在采集时保留进度与停止入口，即使博主详情弹窗改变了页面类型。 */
   function renderConsoleArea() {
     const node = dom.consoleArea;
+    const oldStopButton = node.querySelector?.('button');
+    const restoreFocus = !!oldStopButton && document.activeElement === oldStopButton;
     clearNode(node);
-
-    const type = state.currentPage.type;
-    // 2026-05-12 简化：采集数量统一由 ⚙ 设置 modal 管理，console 不再渲染数量 input；
-    // 评论 console / 博主 console 整个 hidden 不渲染
-    const renderers = {};
-    void type;
-    const renderer = renderers[type];
-    if (!renderer) {
+    const tabId = state.currentPage.tabId;
+    const progress = state.collectionProgress.get(tabId);
+    if (!progress) {
       node.classList.add('hidden');
       return;
     }
     node.classList.remove('hidden');
-    renderer(node);
+    const panel = el('div', 'console');
+    const title = el('h4', null, progress.target === 'creator-notes' ? '博主笔记采集' : '正在采集');
+    const row = el('div', 'console-row');
+    const label = el('span', 'collection-progress-label', progress.stopping ? '正在停止…' : progress.label);
+    label.setAttribute('role', 'status');
+    const stop = el('button', 'btn-secondary-mini', progress.stopping ? '正在停止' : '停止采集');
+    stop.type = 'button';
+    stop.disabled = !!progress.stopping;
+    stop.addEventListener('click', async () => {
+      if (state.collectionProgress.get(tabId) !== progress || progress.stopping) return;
+      progress.stopping = true;
+      renderConsoleArea();
+      const resp = await sendMessage({ type: 'STOP_COLLECT', tabId });
+      if (state.collectionProgress.get(tabId) !== progress) return;
+      if (!resp?.ok) {
+        progress.stopping = false;
+        renderConsoleArea();
+        showBanner('error', '无法停止采集，请刷新页面后重试');
+      }
+    });
+    row.appendChild(label);
+    row.appendChild(stop);
+    panel.appendChild(title);
+    panel.appendChild(row);
+    node.appendChild(panel);
+    if (restoreFocus && !stop.disabled) stop.focus();
   }
 
   /**
@@ -698,8 +753,9 @@
     const allIds = items.map(it => it.id);
     const allSelected = allIds.length > 0 && allIds.every(id => state.midStation.selectedIds.has(id));
 
-    const selectAll = el('a', null, allSelected ? '取消全选' : '全选');
-    if (allIds.length === 0) selectAll.classList.add('disabled');
+    const selectAll = el('button', 'list-action', allSelected ? '取消全选' : '全选');
+    selectAll.type = 'button';
+    selectAll.disabled = allIds.length === 0;
     selectAll.addEventListener('click', () => {
       if (allIds.length === 0) return;
       if (allSelected) state.midStation.selectedIds.clear();
@@ -707,11 +763,13 @@
       renderListToolbar();
       renderMidStationList();
       renderBottomCTA();
+      dom.listToolbar.querySelector('.list-action')?.focus();
     });
     actions.appendChild(selectAll);
 
-    const clearAll = el('a', null, '清空');
-    if (items.length === 0) clearAll.classList.add('disabled');
+    const clearAll = el('button', 'list-action', '清空');
+    clearAll.type = 'button';
+    clearAll.disabled = items.length === 0;
     clearAll.addEventListener('click', () => onClearAll(items.length));
     actions.appendChild(clearAll);
     node.appendChild(actions);
@@ -800,7 +858,17 @@
    */
   function renderGroupHeader(type, groupItems) {
     const header = el('div', 'list-group-header');
-    header.appendChild(el('span', 'list-group-toggle', '▼'));
+    const toggle = el('button', 'list-group-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-label', `${state.midStation.groupCollapsed[type] ? '展开' : '折叠'}${TYPE_LABEL[type]}`);
+    toggle.setAttribute('aria-expanded', String(!state.midStation.groupCollapsed[type]));
+    toggle.appendChild(el('span', 'list-group-arrow', '▼'));
+    toggle.appendChild(el('span', 'list-group-name', TYPE_LABEL[type]));
+    toggle.appendChild(el('span', 'list-group-count', `(${groupItems.length})`));
+    toggle.addEventListener('click', () => {
+      toggleGroupCollapse(type);
+      dom.listArea.querySelector(`[data-group-type="${type}"] .list-group-toggle`)?.focus();
+    });
 
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
@@ -821,11 +889,8 @@
     checkbox.addEventListener('click', (ev) => ev.stopPropagation());
     checkbox.addEventListener('change', () => onToggleGroupSelect(type, groupItems));
     header.appendChild(checkbox);
+    header.appendChild(toggle);
 
-    header.appendChild(el('span', 'list-group-name', TYPE_LABEL[type]));
-    header.appendChild(el('span', 'list-group-count', `(${groupItems.length})`));
-
-    header.addEventListener('click', () => toggleGroupCollapse(type));
     return header;
   }
 
@@ -863,6 +928,7 @@
     renderListToolbar();
     renderMidStationList();
     renderBottomCTA();
+    dom.listArea.querySelector(`[data-group-type="${type}"] .list-group-checkbox`)?.focus();
   }
 
   /**
@@ -1040,8 +1106,10 @@
       const author = raw.authorNickname || raw.author?.nickname || '';
       if (author) parts.push(`@${author}`);
     } else if (item.type === 'creator') {
+      if (item.collectedAs === 'search-creators') parts.push('搜索结果摘要');
       const fans = raw.stats?.fans || raw.fansCount;
       if (fans) parts.push(`粉丝 ${fans}`);
+      if (item.collectedAs === 'search-creators' && raw.noteCount) parts.push(`笔记 ${raw.noteCount}`);
       const recentN = Array.isArray(raw.recentTitles) ? raw.recentTitles.length : 0;
       if (recentN > 0) parts.push(`近期 ${recentN} 篇`);
       if (raw.gender) parts.push(raw.gender);
@@ -1082,6 +1150,8 @@
     renderListToolbar();
     renderMidStationList();
     renderBottomCTA();
+    const row = Array.from(dom.listArea.querySelectorAll('.list-item')).find(node => node.dataset.id === id);
+    row?.querySelector('.list-item-checkbox')?.focus();
   }
 
   /**
@@ -1210,7 +1280,7 @@
   function openExportModal() {
     state.modal = { type: 'export', payload: { format: 'zip' } };
     renderExportModalOptions();
-    dom.exportModal.hidden = false;
+    showModal(dom.exportModal, '.export-option.selected');
   }
 
   /**
@@ -1218,7 +1288,7 @@
    */
   function closeExportModal() {
     state.modal = { type: 'none', payload: null };
-    dom.exportModal.hidden = true;
+    hideModal(dom.exportModal);
   }
 
   /**
@@ -1238,6 +1308,7 @@
       card.addEventListener('click', () => {
         state.modal.payload.format = opt.value;
         renderExportModalOptions();
+        container.querySelector(`[data-format="${opt.value}"]`)?.focus();
       });
       container.appendChild(card);
     });
@@ -1327,7 +1398,7 @@
       const cancelBtn = modal.querySelector('#confirm-modal-cancel');
       okBtn.textContent = opts.confirmText || '确认';
       cancelBtn.textContent = opts.cancelText || '取消';
-      modal.hidden = false;
+      showModal(modal, '#confirm-modal-cancel');
 
       /**
        * 清理监听器并关闭 modal
@@ -1335,7 +1406,7 @@
       const cleanup = () => {
         okBtn.removeEventListener('click', onOk);
         cancelBtn.removeEventListener('click', onCancel);
-        modal.hidden = true;
+        hideModal(modal);
       };
       const onOk = () => { cleanup(); resolve(true); };
       const onCancel = () => { cleanup(); resolve(false); };
@@ -1377,6 +1448,21 @@
     });
   }
 
+  /** PAGE_TYPE_CHANGED 可来自后台标签页；始终重新确认当前活动页。 */
+  async function syncActivePage() {
+    const version = ++pageRequestVersion;
+    const response = await sendMessage({ type: 'GET_PAGE_TYPE' });
+    if (version !== pageRequestVersion || !response || response.tabId === undefined) return;
+    state.currentPage = {
+      type: response.pageType || 'unsupported',
+      context: response.context || {},
+      tabId: response.tabId,
+    };
+    renderStatusBar();
+    renderConsoleArea();
+    renderListTopActions();
+  }
+
   /**
    * port 消息分发
    * @param {Object} msg
@@ -1390,14 +1476,7 @@
         break;
       // 来自 sw：当前 tab 页面类型变化
       case 'PAGE_TYPE_CHANGED':
-        state.currentPage = {
-          type: msg.pageType || 'unsupported',
-          context: msg.context || {},
-          tabId: msg.tabId || state.currentPage.tabId,
-        };
-        renderStatusBar();
-        renderConsoleArea();
-        renderListTopActions();
+        syncActivePage();
         break;
       // 来自 active-collector.js（经 sw 转发）：采集进度回报
       case 'COLLECT_PROGRESS':
@@ -1418,8 +1497,24 @@
    * @param {{stage: string, target: string, scrolled?: number, detailScrolled?: number, detailTotal?: number, message?: string}} msg
    */
   function handleCollectProgress(msg) {
-    const cs = state.consoleState;
+    const fromTabId = msg._fromTabId;
     const isTerminal = msg.stage === 'done' || msg.stage === 'stopped' || msg.stage === 'error';
+    if (fromTabId !== undefined && fromTabId !== null) {
+      if (isTerminal) {
+        state.collectionProgress.delete(fromTabId);
+      } else if (['start', 'scroll', 'detail-start', 'detail-progress', 'detail-skip'].includes(msg.stage)) {
+        const previous = state.collectionProgress.get(fromTabId);
+        let label = msg.stage === 'scroll' ? `列表阶段：已滚动 ${msg.scrolled || 0} 次` : '准备采集…';
+        if (msg.stage.startsWith('detail-')) label = `详情阶段：${msg.detailScrolled || 0} / ${msg.detailTotal || 0} 篇`;
+        if (previous?.target === msg.target && msg.stage !== 'start') {
+          previous.label = label;
+        } else {
+          state.collectionProgress.set(fromTabId, { target: msg.target, label, stopping: false });
+        }
+      }
+      if (state.currentPage.tabId === fromTabId) renderConsoleArea();
+    }
+    const cs = state.consoleState;
     if (msg.target === 'comments') {
       cs.commentScrolled = msg.scrolled || cs.commentScrolled || 0;
       if (isTerminal) cs.commentCollecting = false;
@@ -1434,13 +1529,17 @@
       }
       if (isTerminal) cs.creatorCollecting = false;
       if (state.currentPage.type === 'profile') renderConsoleArea();
-    } else if (msg.target === 'page-notes') {
+    } else if (msg.target === 'page-notes' && fromTabId === state.currentPage.tabId) {
       // 空页/搜索页 feed：无控制台 UI，仅 banner 提示
       if (msg.stage === 'done') showBanner('success', `本页笔记采集完成（滚动 ${msg.scrolled} 次）`);
       else if (msg.stage === 'stopped') showBanner('info', '已停止本页笔记采集');
     }
-    if (msg.stage === 'error' && msg.message) {
+    if (msg.stage === 'error' && msg.message && fromTabId === state.currentPage.tabId) {
       showBanner('error', `采集错误：${msg.message}`);
+    } else if (fromTabId === state.currentPage.tabId && msg.target === 'creator-notes' && msg.stage === 'done') {
+      showBanner('success', '博主笔记采集完成');
+    } else if (fromTabId === state.currentPage.tabId && msg.stage === 'stopped') {
+      showBanner('info', '采集已停止');
     }
   }
 
@@ -1465,14 +1564,7 @@
    * 初次加载，拉取页面类型
    */
   async function initialFetch() {
-    const pageResp = await sendMessage({ type: 'GET_PAGE_TYPE' });
-    if (pageResp) {
-      state.currentPage = {
-        type: pageResp.pageType || 'unsupported',
-        context: pageResp.context || {},
-        tabId: pageResp.tabId || state.currentPage.tabId,
-      };
-    }
+    await syncActivePage();
     // 恢复用户上次输入的三个采集数量（评论 / feed / 博主），跨会话一致
     // 迁移策略：优先读 xhs_count_*；不存在则从旧 key（xhs_collect_count → 全部三个；
     // 退化 xhs_comment_count → comment；xhs_page_notes_count → feed）迁移；最后写回新 key + 清理旧 key
@@ -1530,6 +1622,10 @@
     dom.confirmModal = document.getElementById('confirm-modal');
     dom.settingsModal = document.getElementById('settings-modal');
 
+    bindModalKeyboard(dom.exportModal, '#export-modal-cancel');
+    bindModalKeyboard(dom.confirmModal, '#confirm-modal-cancel');
+    bindModalKeyboard(dom.settingsModal, '#settings-modal-cancel');
+
     // ExportModal 按钮
     document.getElementById('export-modal-cancel').addEventListener('click', closeExportModal);
     document.getElementById('export-modal-confirm').addEventListener('click', onExportConfirm);
@@ -1567,6 +1663,8 @@
         }
       });
       connectPort();
+      // 同一标签页再次被激活时，后台缓存未变化，不一定会广播页面类型。
+      chrome.tabs.onActivated.addListener(() => { syncActivePage(); });
       initialFetch().catch(e => {
         console.warn('[XHS Helper] initialFetch 异常:', e.message);
       });

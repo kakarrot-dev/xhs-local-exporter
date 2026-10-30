@@ -91,6 +91,9 @@
     }
   });
 
+  // 已注册接收端：请 MAIN world 补发可能在本脚本加载前捕获的首屏数据。
+  window.postMessage({ source: 'xhs-extractor', type: 'EXTRACTOR_READY' }, window.location.origin);
+
   // ========== SPA 路由变化监听 ==========
 
   /** 上一次记录的页面 URL */

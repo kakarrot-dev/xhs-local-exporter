@@ -38,7 +38,7 @@ XHS Data Helper 是一个本地优先的 Chrome Manifest V3 扩展。它在小�
 - `background/data-manager.js` 是按标签页原始数据的唯一管理入口。
 - `background/mid-station.js` 是用户主动采集结果的唯一会话存储入口。
 - `background/service-worker.js` 负责消息路由、采集会话、广播和下载代理。
-- `content/active-collector.js` 负责主动滚动和任务生命周期。
+- `content/active-collector.js` 负责主动滚动、任务生命周期和用户搜索结果的可见卡片摘要。
 - `content/inline-buttons.js` 与 `content/floatball.js` 只提供页面内操作入口。
 - `sidepanel/sidepanel.js` 负责界面状态，不直接修改后台存储。
 - `sidepanel/save-manager.js` 负责本地文件生成，不承担采集逻辑。
@@ -69,7 +69,7 @@ XHS Data Helper 是一个本地优先的 Chrome Manifest V3 扩展。它在小�
 - 新增或修改消息类型时，检查发送端、Service Worker 分支、接收端和错误响应。
 - MV3 Service Worker 会随时重启，不要依赖未持久化的长期全局状态。
 - Content Script 必须处理 `Extension context invalidated`，扩展重载后应静默停止旧脚本。
-- 长任务需要可停止、可超时，并向侧边栏报告明确的进度或终态。
+- 长任务需要可停止、可超时，并向侧边栏报告明确的进度或终态；侧边栏停止按钮必须指向任务来源标签页。
 - 不用空的 `catch` 隐藏需要用户处理的失败；预期生命周期错误可以静默处理，但应在代码中说明原因。
 
 ## 页面采集
@@ -79,6 +79,7 @@ XHS Data Helper 是一个本地优先的 Chrome Manifest V3 扩展。它在小�
 - 页面按钮必须防止重复注入。
 - 自动滚动应遵守现有数量、间隔、停止和风控边界。
 - 新采集类型必须补齐解析、入库、展示和导出，不得只实现入口按钮。
+- 搜索结果采集以点击时当前筛选下的可见卡片为范围；用户结果仅保存卡片公开摘要并标记来源，不能包含链接认证参数或覆盖已采集的完整字段。
 
 ## 界面规范
 

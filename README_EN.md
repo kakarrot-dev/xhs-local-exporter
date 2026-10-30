@@ -26,9 +26,10 @@ The extension does not provide a separate sign-in. It uses the Xiaohongshu accou
 
 | Capability | Description |
 | --- | --- |
-| Note collection | Collect public notes from discovery, search, and creator pages |
+| Note collection | Collect public notes from discovery, search, and creator pages, including the current search tab and filters |
 | Details and comments | Collect note text, media links, and top-level comments |
 | Creator profiles | Collect public creator information and note lists |
+| Search users | Collect public summaries from user search result cards |
 | Search suggestions | Save public suggestions returned by the search box |
 | Explicit collection | Start tasks from inline buttons, the floating control, or the Chrome side panel |
 | Session staging area | Select, delete, clear, and restore items during the current session |
@@ -68,7 +69,7 @@ Collected notes and creator details are grouped by type in the session staging a
 
 ### Search result collection
 
-On a search result page, the extension identifies the current query and stores notes that you explicitly collect in the staging area.
+On a search result page, choose All, Images, or Videos and apply any filters, then collect the notes currently loaded on the page. On the Users tab, collect the loaded user-card summaries instead. Depending on what the card displays, these summaries contain a nickname, Xiaohongshu ID, follower count, and note count; they are not complete creator profiles. The creator-note collection limit also applies to user-card summaries.
 
 ![XHS Data Helper collecting notes from search results](docs/screenshots/search-page-collected-data.png)
 
@@ -94,7 +95,7 @@ After updating the code, reload the extension from `chrome://extensions/` and re
 1. Sign in and open `https://www.xiaohongshu.com/`.
 2. Navigate to a supported page.
 3. Select the content you want from an inline button, the floating control, or the side panel.
-4. Wait for the task to finish and review the items in the staging area.
+4. Follow progress in the side panel and use “停止采集” to stop a task if needed. Review staged items when it finishes.
 5. Select the items to keep and export them in the required format.
 
 > [!WARNING]
@@ -123,6 +124,8 @@ Xiaohongshu page responses
   -> browser-session staging area
   -> user selects an export format
   -> Chrome downloads local files
+
+Search user cards -> user collects visible summaries -> browser-session staging area
 ```
 
 - The extension has no separate sign-in, account sync, token sync, or remote push feature.
@@ -193,7 +196,7 @@ node --check content/inline-buttons.js
 node --check sidepanel/sidepanel.js
 node --check sidepanel/save-manager.js
 node -e "JSON.parse(require('fs').readFileSync('manifest.json', 'utf8'))"
-node --test tests/interceptor-ssr.test.js
+node --test tests/*.test.js
 ```
 
 Static syntax checks do not replace browser testing. Changes to the UI, collection flow, or exports also need verification in Chrome against the relevant page, side panel, service worker, and downloaded files.
@@ -219,7 +222,7 @@ Keep pull requests focused. Do not include unrelated refactoring. A new collecti
 - Automated scrolling may trigger rate limits. Use smaller collection limits and work in batches.
 - Media URLs may expire, so batch exports cannot guarantee long-term access.
 - The extension does not bypass sign-in, CAPTCHAs, permissions, or regional restrictions.
-- The repository currently has one regression test for initial SSR extraction, but no CI, release scripts, or Chrome Web Store package.
+- Regression tests cover initial SSR extraction and parts of collection message handling. The repository has no CI, release scripts, or Chrome Web Store package.
 
 ## Responsible use
 

@@ -117,6 +117,8 @@ a {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
+  min-width: 0;
   background: var(--surface-soft);
 }
 
@@ -129,8 +131,8 @@ a {
 /* ==================== ① 产品栏 ==================== */
 
 .product-bar {
-  min-height: 64px;
-  background: var(--bg);
+  min-height: 68px;
+  background: var(--surface);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -215,17 +217,15 @@ a {
 .status-bar {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+  background: var(--bg);
 }
 
 .status-bar .label {
   color: var(--text);
   font-weight: 500;
   font-size: 13px;
-  /* 长昵称防换行：保证单行展示，超出省略号 */
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   max-width: 100%;
   min-width: 0;
 }
@@ -245,10 +245,15 @@ a {
   color: var(--text-muted);
 }
 
-.status-bar .help-text-inline a {
+.status-bar .inline-link {
   color: var(--xhs-red);
   text-decoration: underline;
   cursor: pointer;
+  border: 0;
+  padding: 0;
+  min-height: 0;
+  background: transparent;
+  font-size: inherit;
 }
 
 .btn-pill {
@@ -441,8 +446,8 @@ a {
 /* ==================== ④ 列表工具栏 ==================== */
 
 .list-toolbar {
-  padding: 8px 16px;
-  background: var(--bg);
+  padding: 6px 16px;
+  background: var(--surface-soft);
   font-size: 12px;
   color: var(--text-muted);
   display: flex;
@@ -454,20 +459,24 @@ a {
 
 .list-actions {
   display: flex;
-  gap: 8px;
+  gap: 4px;
 }
 
-.list-actions a {
-  color: var(--text-muted);
-  text-decoration: underline;
-  cursor: pointer;
+.list-action {
+  border: 0;
+  border-radius: var(--radius-xs);
+  padding: 0 8px;
+  background: transparent;
+  color: var(--text-accent);
   font-size: 12px;
 }
 
-.list-actions a.disabled {
-  color: var(--disabled);
-  cursor: not-allowed;
-  pointer-events: none;
+.list-action:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.list-action:disabled {
+  color: var(--text-soft);
 }
 
 /* ==================== ⑤ 中转站列表 ==================== */
@@ -476,14 +485,14 @@ a {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 8px 12px;
+  padding: 0 12px 12px;
   background: var(--surface-soft);
 }
 
 /* ==================== 中转站分组（按类型折叠） ==================== */
 
 .list-group {
-  margin-bottom: 4px;
+  margin-bottom: 10px;
 }
 
 .list-group-header {
@@ -493,11 +502,10 @@ a {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
-  padding: 0 16px;
+  min-height: 42px;
+  padding: 0 8px;
   background: color-mix(in srgb, var(--surface-soft) 94%, transparent);
   border-bottom: 1px solid var(--border);
-  cursor: pointer;
   user-select: none;
 }
 
@@ -506,16 +514,27 @@ a {
 }
 
 .list-group-toggle {
-  display: inline-block;
-  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
   color: var(--text-muted);
-  transition: transform 0.15s ease;
-  width: 12px;
-  text-align: center;
-  flex-shrink: 0;
+  flex: 1;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
 }
 
-.list-group--collapsed .list-group-toggle {
+.list-group-toggle:hover { background: var(--accent-soft); }
+
+.list-group-arrow {
+  font-size: 10px;
+  transition: transform 0.15s ease;
+}
+
+.list-group--collapsed .list-group-arrow {
   transform: rotate(-90deg);
 }
 
@@ -595,11 +614,13 @@ a {
 }
 
 .list-item {
-  padding: 10px 16px;
+  padding: 12px;
   display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  border-bottom: 1px solid var(--border);
+  gap: 10px;
+  align-items: center;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  margin-top: 6px;
   font-size: 13px;
   cursor: pointer;
   background: var(--surface);
@@ -633,8 +654,8 @@ a {
 }
 
 .list-cover {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
   border-radius: var(--radius-xs);
   object-fit: cover;
@@ -697,7 +718,7 @@ a {
 }
 
 .empty-state {
-  padding: 60px 24px;
+  padding: clamp(32px, 10vh, 60px) 20px;
   text-align: center;
   color: var(--text-muted);
 }
@@ -790,7 +811,7 @@ a {
   padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
   display: flex;
   gap: 8px;
-  background: var(--bg);
+  background: var(--surface);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
 }
@@ -834,7 +855,8 @@ a {
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  max-width: 340px;
+  width: max-content;
+  max-width: calc(100% - 24px);
   z-index: 1000;
   padding: 10px 16px;
   border-radius: var(--radius-sm);
@@ -906,6 +928,8 @@ a {
 .modal-mock {
   width: 100%;
   max-width: 340px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -960,11 +984,21 @@ a {
 
 .settings-row label {
   flex: 1;
+  min-width: 0;
   font-size: 13px;
   color: var(--text);
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+@media (max-width: 375px) {
+  .sidebar-section { padding-left: 12px; padding-right: 12px; }
+  .list-toolbar { padding-left: 12px; padding-right: 12px; }
+  .list-area { padding-left: 8px; padding-right: 8px; }
+  .bottom-cta { padding-left: 12px; padding-right: 12px; }
+  .modal-mock { padding: 18px; }
+  .settings-row label { flex-wrap: wrap; }
 }
 
 .settings-row-tip {
@@ -998,7 +1032,7 @@ a {
   min-width: 16px;
 }
 
-.settings-row-hint {
+.modal-mock .settings-row-hint {
   margin: 0;
   font-size: 11px;
   color: var(--text-muted);
@@ -1060,7 +1094,7 @@ a {
   opacity: 0.85;
 }
 
-.export-hint {
+.modal-mock .export-hint {
   margin: 0 0 16px;
   color: var(--warning-text);
 }

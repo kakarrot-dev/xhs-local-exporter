@@ -28,6 +28,9 @@ class NoteDetailProcessor extends DataProcessor {
       const note = item.note_card || item.noteCard || item;
       const user = note.user || note.author || {};
       const interact = note.interact_info || note.interactInfo || {};
+      const sourceImages = Array.isArray(note.image_list) ? note.image_list
+        : (Array.isArray(note.imageList) ? note.imageList : null);
+      const images = (sourceImages || []).map(img => fixUrl(img?.url_default || img?.urlDefault || img?.url || (typeof img === 'string' ? img : '')));
       return {
         noteId: note.note_id || note.noteId || item.id,
         url: `https://www.xiaohongshu.com/explore/${note.note_id || note.noteId || item.id}`,
@@ -36,11 +39,16 @@ class NoteDetailProcessor extends DataProcessor {
         cover: fixUrl(note.cover?.url_default || note.cover?.urlDefault || note.cover?.url || (typeof note.cover === 'string' ? note.cover : '') || (note.image_list || note.imageList || [])[0]?.url_default || ''),
         desc: note.desc || note.description || '',
         tags: (note.tag_list || note.tagList || []).map(t => typeof t === 'string' ? t : t.name),
-        images: (note.image_list || note.imageList || []).map(img => fixUrl(img.url_default || img.urlDefault || img.url || (typeof img === 'string' ? img : ''))),
+        images,
+        // 空正文或空图片数组可能是合法内容；字段缺失或图片缺地址则不能确认完整。
+        detailAvailability: {
+          description: typeof note.desc === 'string' || typeof note.description === 'string',
+          images: sourceImages !== null && images.every(Boolean),
+        },
         video: fixUrl(note.video?.media?.stream?.h264?.[0]?.master_url || note.video?.media?.stream?.h265?.[0]?.master_url || note.video?.media?.stream?.h264?.[0]?.backup_urls?.[0] || ''),
         mediaUrls: note.type === 'video'
           ? [fixUrl(note.video?.media?.stream?.h264?.[0]?.master_url || note.video?.media?.stream?.h265?.[0]?.master_url || note.video?.media?.stream?.h264?.[0]?.backup_urls?.[0] || '')].filter(Boolean)
-          : (note.image_list || note.imageList || []).map(img => fixUrl(img.url_default || img.urlDefault || img.url || (typeof img === 'string' ? img : ''))),
+          : images,
         author: {
           userId: user.user_id || user.userId,
           nickname: user.nickname,

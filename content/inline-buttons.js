@@ -8,7 +8,7 @@
  * 注入位置（评审稿 §10）：
  *   1. 帖子详情页 · 评论区标题旁 → 采集评论 (target: comments)
  *   2. 个人主页 · 头像 / 昵称旁 → 采集资料 (target: creator-profile)
- *   3. 搜索页 · 搜索框右侧 → 采集下拉词 (target: keyword)
+ *   3. 搜索页 · feed 顶部工具栏 → 采集下拉词 (target: keyword)
  *   4. 发现 / 搜索 feed 顶部 → 采集本页笔记 (target: page-notes)
  *
  * 容错（spec §7 + 评审稿 §13）：
@@ -119,8 +119,17 @@
       target: 'keyword',
       label: '下拉词',
       title: '采集当前搜索词的一组下拉词到中转站',
-      findAnchor: findSearchBoxAnchor,
-      inject: defaultAppendInject,
+      findAnchor: findSearchToolbarAnchor,
+      inject: defaultPrependInject,
+    },
+    {
+      id: 'search-creators',
+      showOn: ['search-page'],
+      target: 'search-creators',
+      label: '本页用户',
+      title: '采集当前用户搜索结果中的公开卡片摘要',
+      findAnchor: findSearchToolbarAnchor,
+      inject: defaultPrependInject,
     },
     {
       id: 'page-notes',
@@ -168,8 +177,11 @@
   /** 当前页面类型与上下文 */
   const state = {
     pageType: 'unsupported',
+    searchToolbarAnchor: null,
     /** MutationObserver 实例 */
     observer: null,
+    observedRoots: [],
+    urlPollTimer: null,
     /** 上次扫描时间，节流用 */
     lastScanAt: 0,
     /** scan() 待执行的延迟句柄 */
@@ -343,33 +355,6 @@
   }
 
   /**
-   * 搜索框 — 注入"采集下拉词"按钮（注入到搜索框父容器右侧）
-   * @returns {HTMLElement|null}
-   */
-  function findSearchBoxAnchor() {
-    try {
-      const candidates = [
-        '.search-container',
-        '.search-bar',
-        '.input-box',
-        'header [class*="search"]',
-      ];
-      for (const sel of candidates) {
-        const el = document.querySelector(sel);
-        if (el) return el;
-      }
-      // 退化：找搜索输入框的父节点
-      const input = document.querySelector('input[type="text"][placeholder*="搜索"]')
-        || document.querySelector('input[placeholder*="搜索"]');
-      if (input && input.parentElement) return input.parentElement;
-      return null;
-    } catch (e) {
-      console.warn('[XHS Helper] findSearchBoxAnchor 异常:', e.message);
-      return null;
-    }
-  }
-
-  /**
    * 笔记详情弹窗 — 标题元素，4 按钮组将插入标题下方
    * @returns {HTMLElement|null}
    */
@@ -470,6 +455,7 @@
   function findFeedToolbarAnchor() {
     try {
       const candidates = [
+        '#exploreFeeds',
         '.feeds-container',
         '.feeds-page .feeds-container',
         '.note-list',
@@ -487,18 +473,17 @@
     }
   }
 
+  function isSearchUserTab() {
+    return document.querySelector('.content-container .channel.active')?.textContent.trim() === '用户';
+  }
+
+  function findSearchToolbarAnchor() {
+    return isSearchUserTab() ? document.querySelector('.search-layout__bottom') : findFeedToolbarAnchor();
+  }
+
   // ============================================================
   // 注入策略
   // ============================================================
-
-  /**
-   * 默认追加策略：把按钮放在 anchor 的末尾子节点
-   * @param {HTMLElement} anchor
-   * @param {HTMLButtonElement} btn
-   */
-  function defaultAppendInject(anchor, btn) {
-    anchor.appendChild(btn);
-  }
 
   /**
    * 前置策略：把按钮放在 anchor 之前（用于 feed 顶部）
@@ -506,11 +491,14 @@
    * @param {HTMLButtonElement} btn
    */
   function defaultPrependInject(anchor, btn) {
-    // 用 toolbar 包一层，让 feed-card 网格不受影响
-    const toolbar = document.createElement('div');
-    toolbar.className = PREFIX + 'feed-toolbar';
+    // 搜索与笔记操作共用 feed 前的工具栏，避免宿主搜索框更新覆盖按钮内容。
+    let toolbar = anchor.previousElementSibling;
+    if (!toolbar || !toolbar.classList.contains(PREFIX + 'feed-toolbar')) {
+      toolbar = document.createElement('div');
+      toolbar.className = PREFIX + 'feed-toolbar';
+      anchor.parentElement.insertBefore(toolbar, anchor);
+    }
     toolbar.appendChild(btn);
-    anchor.parentElement.insertBefore(toolbar, anchor);
   }
 
   /**
@@ -599,7 +587,7 @@
       'box-sizing': 'border-box',
       clear: 'both',
       position: 'relative',
-      'z-index': '100',
+      'z-index': '1',
       order: '999',
     };
     Object.entries(rowEnforce).forEach(([k, v]) => group.style.setProperty(k, v, 'important'));
@@ -729,8 +717,6 @@
     return btn;
   }
 
-  /** 等待 sw 完成 startCollectSession + snapshot 的延迟（ms） */
-  const TOAST_SUMMARY_DELAY_MS = 1500;
   /** toast 持续展示时长 */
   const TOAST_SUCCESS_MS = 4000;
   const TOAST_ERROR_MS = 3500;
@@ -744,6 +730,7 @@
     'creator-notes': '正在采集博主笔记...',
     'creator-full': '正在采集博主资料 + 笔记',
     'page-notes': '正在采集本页笔记',
+    'search-creators': '正在采集本页用户',
     'keyword': '正在采集下拉词',
   };
 
@@ -761,6 +748,9 @@
     showToast('采集中', pendingDesc, 'pending', 0);
     // cfg.options 携带 target 级别的额外参数（如 withDetail），由 service-worker 透传给 active-collector
     const options = { ...(cfg.options || {}) };
+    if (cfg.target === 'search-creators' && typeof window.__xhsHelperCollectSearchCreators === 'function') {
+      options.creators = window.__xhsHelperCollectSearchCreators();
+    }
     // page-notes 场景需要把当前 XHS 排序筛选项 + DOM 可见卡片（noteId + 展示数字）一并提交
     // SW 据此把入库的笔记严格限制为"页面上看得见的那些"，且按展示数字反推 sortBy
     if (cfg.target === 'page-notes') {
@@ -778,7 +768,7 @@
     // 按 target 读对应场景的采集数量（设置 modal 三个独立配置）
     // 同时博主页 / 搜索发现页 都探测 DOM 可见 noteId 列表 —— 让"采当前页面最新的笔记"语义一致
     const COUNT_AWARE_TARGETS = new Set([
-      'page-notes', 'comments', 'note-full',
+      'page-notes', 'comments', 'note-full', 'search-creators',
       'creator-notes', 'creator-full',
     ]);
     const DOM_VISIBLE_TARGETS = new Set(['creator-notes', 'creator-full']);
@@ -800,8 +790,9 @@
     // 等 1.5s API 命中 → SW 收到 searchSuggest → pendingSearchSuggest 落库 → 再 ACTIVE_COLLECT 收集
     // 这样用户不必"重新清空再输入"也能直接采下拉词
     if (cfg.target === 'keyword') {
-      const refreshed = triggerSearchSuggestRefresh();
-      const delay = refreshed ? KEYWORD_REFRESH_WAIT_MS : 0;
+      const keyword = triggerSearchSuggestRefresh();
+      if (keyword) options.searchKeyword = keyword;
+      const delay = keyword ? KEYWORD_REFRESH_WAIT_MS : 0;
       setTimeout(() => sendActiveCollect(btn, labelEl, originalLabel, cfg, options), delay);
       return;
     }
@@ -814,27 +805,29 @@
   /**
    * 找到当前页搜索输入框 + 派发 focus/input 事件，触发小红书重新拉取下拉候选 API
    * 用法：用户搜索框有内容但下拉已关闭时，点"采下拉词"前先把候选刷一次出来
-   * @returns {boolean} 真触发了输入框事件返回 true；找不到输入框或值为空返回 false
+   * @returns {string} 触发时的搜索词；找不到输入框或值为空返回空字符串
    */
   function triggerSearchSuggestRefresh() {
     try {
       const input = document.querySelector(
-        'input[type="search"], input[placeholder*="搜索"], header input[type="text"], .search-bar input',
+        '#search-input, #search-input-in-feeds, textarea[placeholder*="搜索"], input[type="search"], input[placeholder*="搜索"], header input[type="text"], .search-bar input',
       );
-      if (!input || !(input.value && input.value.trim())) return false;
+      if (!input || !(input.value && input.value.trim())) return '';
+      const keyword = input.value.trim();
       input.focus();
       // 派发 input 事件：Vue v-model / XHS 防抖回调都监听这个事件 → 触发下拉 API
       input.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
-      return true;
+      return keyword;
     } catch (e) {
       console.warn('[XHS Helper] triggerSearchSuggestRefresh 失败:', e.message);
-      return false;
+      return '';
     }
   }
 
   /** target → 对应的 chrome.storage.local key（设置 modal 按场景独立存值） */
   const TARGET_COUNT_KEY_MAP = {
     'page-notes': 'xhs_count_feed',
+    'search-creators': 'xhs_count_creator',
     'comments': 'xhs_count_comments',
     'note-full': 'xhs_count_comments',
     'creator-notes': 'xhs_count_creator',
@@ -876,9 +869,10 @@
         updateToast('扩展已重载', '请刷新页面继续使用', 'error', TOAST_ERROR_MS);
         return;
       }
-      if (chrome.runtime.lastError) {
-        console.warn('[XHS Helper] inline ACTIVE_COLLECT 失败:', chrome.runtime.lastError.message);
-        updateToast('采集失败', chrome.runtime.lastError.message, 'error', TOAST_ERROR_MS);
+      if (chrome.runtime.lastError || !res?.ok) {
+        const error = chrome.runtime.lastError?.message || res?.error || '未收到采集响应';
+        console.warn('[XHS Helper] inline ACTIVE_COLLECT 失败:', error);
+        updateToast('采集失败', error, 'error', TOAST_ERROR_MS);
         return;
       }
       // keyword 类同步返回 added 数量：added=0 视为失败，不能显示绿色 ✓（视觉矛盾）
@@ -898,9 +892,14 @@
         }
         return;
       }
-      // 其他 target：snapshot 异步入库，按钮先 ✓ 反馈，再延迟拉总数刷新 toast
-      showFeedback(btn, labelEl, originalLabel);
-      setTimeout(() => updateToastWithSummary(cfg.target), TOAST_SUMMARY_DELAY_MS);
+      if (cfg.target === 'search-creators') {
+        showFeedback(btn, labelEl, originalLabel);
+        updateToast('已采集用户', `已处理 ${res.processed} 条公开卡片摘要`, 'success', TOAST_SUCCESS_MS);
+        return;
+      }
+      // 后台确认的是任务已启动；实际结果和进度在侧边栏展示。
+      showFeedback(btn, labelEl, originalLabel, '已发起 ✓');
+      updateToast('已发起采集', '可在侧边栏查看进度和结果', 'success', TOAST_SUCCESS_MS);
     });
   }
 
@@ -992,63 +991,15 @@
   }
 
   /**
-   * 延迟查询中转站最新数据，更新 toast 显示具体采集统计
-   * @param {string} target - ACTIVE_COLLECT 的 target，用于决定 summary 形式
-   */
-  function updateToastWithSummary(target) {
-    safeSendMessage({ type: 'GET_MID_STATION' }, (resp) => {
-      if (isContextInvalid) return;
-      if (chrome.runtime.lastError || !resp || !Array.isArray(resp.items) || resp.items.length === 0) {
-        updateToast('已发起采集', '数据将稍后入中转站', 'success', TOAST_SUCCESS_MS);
-        return;
-      }
-      const topItem = resp.items[0];
-      const summary = buildItemSummary(topItem, target);
-      updateToast('已入中转站 ✓', summary, 'success', TOAST_SUCCESS_MS);
-    });
-  }
-
-  /**
-   * 从 MidStationItem 生成 toast / chip 的 summary 文案
-   * @param {Object} item - MidStationItem
-   * @param {string} [target] - 触发 ACTIVE_COLLECT 的 target（可选，用于强调）
-   * @returns {string}
-   */
-  function buildItemSummary(item, target) {
-    if (!item) return '';
-    const raw = item.raw || {};
-    const parts = [];
-    if (item.type === 'note') {
-      const imgCount = Array.isArray(raw.images) ? raw.images.length : 0;
-      if (imgCount > 0) parts.push(`📷 ${imgCount} 张`);
-      if (raw.video || raw.videoUrl) parts.push('🎬 视频');
-      const cmtCount = Array.isArray(raw.comments) ? raw.comments.length : 0;
-      if (cmtCount > 0) parts.push(`💬 ${cmtCount} 条`);
-      const author = raw.authorNickname || raw.author?.nickname || '';
-      if (author) parts.push(`@${author}`);
-    } else if (item.type === 'creator') {
-      const fans = raw.stats?.fans || raw.fansCount || 0;
-      if (fans) parts.push(`粉丝 ${fans}`);
-      const recentN = Array.isArray(raw.recentTitles) ? raw.recentTitles.length : 0;
-      if (recentN > 0) parts.push(`近期 ${recentN} 篇`);
-    } else if (item.type === 'keyword') {
-      const wordCount = Array.isArray(raw.keywords) ? raw.keywords.length : 0;
-      parts.push(`${wordCount} 个词`);
-      if (raw.sourceKeyword) parts.push(`「${raw.sourceKeyword}」`);
-    }
-    const title = (item.title || '').slice(0, 26);
-    return [title, parts.join(' · ')].filter(Boolean).join(' · ');
-  }
-
-  /**
    * "已采集 ✓" 闪现反馈
    * @param {HTMLButtonElement} btn
    * @param {HTMLElement|null} labelEl
    * @param {string} originalLabel
+   * @param {string} [feedbackLabel]
    */
-  function showFeedback(btn, labelEl, originalLabel) {
+  function showFeedback(btn, labelEl, originalLabel, feedbackLabel = '已采集 ✓') {
     btn.classList.add(PREFIX + 'btn--success');
-    if (labelEl) labelEl.textContent = '已采集 ✓';
+    if (labelEl) labelEl.textContent = feedbackLabel;
     setTimeout(() => {
       btn.classList.remove(PREFIX + 'btn--success');
       if (labelEl) labelEl.textContent = originalLabel;
@@ -1064,7 +1015,10 @@
    * @returns {Array}
    */
   function getActiveInjectors() {
-    return INJECTORS.filter(cfg => cfg.showOn.includes(state.pageType));
+    return INJECTORS.filter(cfg => cfg.showOn.includes(state.pageType)
+      && (state.pageType !== 'search-page'
+        || (cfg.id !== 'search-creators' || isSearchUserTab())
+        && (cfg.id !== 'page-notes' || !isSearchUserTab())));
   }
 
   /**
@@ -1076,7 +1030,7 @@
     );
     nodes.forEach(n => n.remove());
     // 清理媒体宿主标记，下一次进入详情页能重新注入
-    document.querySelectorAll('.' + MEDIA_HOST_CLASS).forEach(host => {
+    document.querySelectorAll('[data-xhs-helper-media-injected]').forEach(host => {
       host.classList.remove(MEDIA_HOST_CLASS);
       delete host.dataset[MEDIA_INJECTED_FLAG];
     });
@@ -1222,7 +1176,7 @@
 
   /**
    * 给单个媒体元素（img / video）的最近父容器注入"下载到本地"按钮
-   * 注入策略：把按钮 append 到 el.parentElement，并给该父容器加 MEDIA_HOST_CLASS
+   * 注入策略：把按钮 append 到 el.parentElement，仅在未定位时建立定位上下文
    *   （CSS 强制 position:relative，按钮自身 absolute 到右下角）
    * 跳过条件：
    *   1. 尺寸小于 MEDIA_MIN_SIZE_PX × MEDIA_MIN_SIZE_PX → 头像/表情/装饰图
@@ -1242,7 +1196,8 @@
     const url = resolveMediaUrl(el, kind);
     if (!url) return;
 
-    host.classList.add(MEDIA_HOST_CLASS);
+    // 只给未定位的容器建立定位上下文，不覆盖页面原有的 absolute/sticky 等布局。
+    if (getComputedStyle(host).position === 'static') host.classList.add(MEDIA_HOST_CLASS);
     host.dataset[MEDIA_INJECTED_FLAG] = '1';
 
     const btn = document.createElement('button');
@@ -1261,6 +1216,8 @@
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      // 图片轮播可能复用 DOM 并替换 src，点击时重新读取当前媒体地址。
+      btn.dataset.url = resolveMediaUrl(el, kind) || '';
       onMediaDownloadClick(btn);
     });
 
@@ -1275,7 +1232,10 @@
   function onMediaDownloadClick(btn) {
     const url = btn.dataset.url;
     const kind = btn.dataset.kind;
-    if (!url) return;
+    if (!url) {
+      showToast('下载失败', '当前媒体地址不可用', 'error', TOAST_ERROR_MS);
+      return;
+    }
     if (btn.disabled) return;
     btn.disabled = true;
     const iconEl = btn.querySelector('.' + MEDIA_BTN_CLASS + '__icon');
@@ -1323,6 +1283,15 @@
    * 同时统计本轮未能注入的 injector 数，连续 FALLBACK_WARN_AFTER 次后弹出兜底提示
    */
   function scanAndInject() {
+    if (state.pageType === 'search-page') {
+      const anchor = findSearchToolbarAnchor();
+      if (anchor !== state.searchToolbarAnchor) {
+        document.querySelectorAll('.' + PREFIX + 'feed-toolbar').forEach(node => node.remove());
+        state.searchToolbarAnchor = anchor;
+      }
+    } else {
+      state.searchToolbarAnchor = null;
+    }
     const actives = getActiveInjectors();
     if (actives.length === 0) {
       removeAllInjected();
@@ -1452,37 +1421,71 @@
   // ============================================================
 
   /**
-   * 启动 MutationObserver：只监听 body 子树的子节点增删，不监听属性变化（性能优化）
+   * 监听主内容和笔记弹层；只观察外围容器的直接子节点以发现 SPA 根节点替换。
+   * 不扫描或监听 body 的整个子树。
    */
-  function startObserver() {
-    if (state.observer) return;
-    const observer = new MutationObserver((mutations) => {
-      // 仅当发生了子节点增删才触发扫描
-      const hasStructureChange = mutations.some(m => m.type === 'childList');
-      if (hasStructureChange) throttledScan();
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: false,
-      characterData: false,
-    });
-    state.observer = observer;
+  function refreshObserverRoots() {
+    if (!state.observer) return;
+    const roots = [
+      [document.body, false],
+      [document.querySelector('#app'), false],
+      [document.querySelector('#global'), false],
+      [document.querySelector('.main-container'), false],
+      [document.querySelector('.main-content'), true],
+      [document.querySelector('#noteContainer'), true],
+    ].filter(([node]) => node);
+    if (roots.length === state.observedRoots.length && roots.every(
+      ([node, subtree], index) => state.observedRoots[index][0] === node && state.observedRoots[index][1] === subtree,
+    )) return;
+    state.observer.disconnect();
+    for (const [node, subtree] of roots) {
+      state.observer.observe(node, { childList: true, subtree });
+    }
+    state.observedRoots = roots;
   }
 
-  /**
-   * 监听 URL 变化（SPA 路由）：背景脚本主要靠 chrome.tabs.onUpdated 推 PAGE_TYPE_CHANGED；
-   * 这里加轻量轮询作为兜底（防止首屏脚本启动早于 background 推送）
-   */
+  function stopObservation() {
+    if (state.observer) state.observer.disconnect();
+    if (state.urlPollTimer) clearInterval(state.urlPollTimer);
+    if (state.pendingScanTimer) clearTimeout(state.pendingScanTimer);
+    state.observer = null;
+    state.urlPollTimer = null;
+    state.pendingScanTimer = null;
+    state.observedRoots = [];
+  }
+
+  function startObserver() {
+    if (state.observer) return;
+    state.observer = new MutationObserver((mutations) => {
+      // 扩展重载后旧脚本无须继续观察宿主页面。
+      if (isContextInvalid || !chrome.runtime?.id) {
+        isContextInvalid = true;
+        stopObservation();
+        return;
+      }
+      if (mutations.some(m => m.type === 'childList')) {
+        refreshObserverRoots();
+        throttledScan();
+      }
+    });
+    refreshObserverRoots();
+  }
+
+  /** URL 轮询为 SPA 页面切换和根节点替换提供兜底。 */
   function startUrlPolling() {
-    setInterval(() => {
+    state.urlPollTimer = setInterval(() => {
+      if (isContextInvalid || !chrome.runtime?.id) {
+        isContextInvalid = true;
+        stopObservation();
+        return;
+      }
       if (location.href !== state.lastUrl) {
         state.lastUrl = location.href;
-        // URL 变了，但 background 推 PAGE_TYPE_CHANGED 可能晚一拍，先清空旧按钮 + 复位兜底状态 + 触发一次扫描
         state.consecutiveFailedScans = 0;
         state.fallbackTipShown = false;
         removeFallbackTip();
         removeAllInjected();
+        refreshObserverRoots();
         throttledScan();
       }
     }, URL_POLL_MS);

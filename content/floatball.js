@@ -333,7 +333,9 @@
 .xhs-helper-fb-hint-close:hover { color: #fff8f3; }
 .xhs-helper-fb-panel {
   position: fixed;
-  width: ${PANEL_WIDTH}px;
+  width: min(${PANEL_WIDTH}px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   background: #ffffff;
   border: 1px solid #d8d2c3;
   border-radius: 12px;
@@ -346,8 +348,9 @@
   box-sizing: border-box;
 }
 .xhs-helper-fb-panel .xhs-helper-fb-header {
-  font-size: 13px;
+  font-size: 14px;
   color: #29271d;
+  overflow-wrap: anywhere;
   margin-bottom: 12px;
   padding-bottom: 8px;
   border-bottom: 1px solid #e5e0d4;
@@ -362,9 +365,9 @@
   color: #6d675b;
 }
 .xhs-helper-fb-panel .xhs-helper-fb-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
   margin-bottom: 12px;
 }
 .xhs-helper-fb-panel .xhs-helper-fb-actions:empty {
@@ -375,8 +378,10 @@
   color: #8a5a12;
   border: 1px solid #d8d2c3;
   border-radius: 8px;
+  min-width: 0;
   min-height: 40px;
-  padding: 7px 13px;
+  padding: 8px;
+  line-height: 1.4;
   font-size: 12px;
   cursor: pointer;
   font-weight: 500;
@@ -414,6 +419,14 @@
   color: #4b6f3d;
   border-color: #4b6f3d;
 }
+.xhs-helper-fb-status {
+  margin: 0 0 10px;
+  color: #78370e;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.xhs-helper-fb-status:empty { display: none; }
 .xhs-helper-fb-summary {
   padding: 8px 12px;
   background: #f0eee6;
@@ -454,7 +467,8 @@
 @media (prefers-reduced-motion: reduce) {
   .xhs-helper-fb-ball,
   .xhs-helper-fb-hint,
-  .xhs-helper-fb-pill {
+  .xhs-helper-fb-pill,
+  .xhs-helper-fb-open-sidebar {
     transition-duration: 0.01ms;
   }
 
@@ -711,6 +725,7 @@
   function positionPanel() {
     const rect = ball.getBoundingClientRect();
     const panelH = panel.offsetHeight || 200;
+    const panelW = panel.offsetWidth || PANEL_WIDTH;
     const viewportH = window.innerHeight;
     const viewportW = window.innerWidth;
 
@@ -726,11 +741,11 @@
     }
 
     // 水平：默认右对齐悬浮球，越左侧时翻到左对齐
-    let left = rect.right - PANEL_WIDTH;
+    let left = rect.right - panelW;
     if (left < PANEL_EDGE_MARGIN) {
-      left = Math.min(rect.left, viewportW - PANEL_WIDTH - PANEL_EDGE_MARGIN);
+      left = Math.min(rect.left, viewportW - panelW - PANEL_EDGE_MARGIN);
     }
-    const maxLeft = Math.max(PANEL_EDGE_MARGIN, viewportW - PANEL_WIDTH - PANEL_EDGE_MARGIN);
+    const maxLeft = Math.max(PANEL_EDGE_MARGIN, viewportW - panelW - PANEL_EDGE_MARGIN);
     if (left > maxLeft) left = maxLeft;
     if (left < PANEL_EDGE_MARGIN) left = PANEL_EDGE_MARGIN;
 
@@ -748,6 +763,10 @@
 
     panel.appendChild(buildPanelHeader(cfg));
     panel.appendChild(buildPanelActions(cfg));
+    const status = document.createElement('div');
+    status.className = 'xhs-helper-fb-status';
+    status.setAttribute('role', 'status');
+    panel.appendChild(status);
     panel.appendChild(buildPanelSummary());
     panel.appendChild(buildPanelOpenSidebarBtn());
   }
@@ -795,7 +814,11 @@
   function buildPanelActions(cfg) {
     const wrap = document.createElement('div');
     wrap.className = 'xhs-helper-fb-actions';
-    for (const action of cfg.actions || []) {
+    for (const originalAction of cfg.actions || []) {
+      const isUserTab = state.pageType === 'search-page'
+        && document.querySelector('.content-container .channel.active')?.textContent.trim() === '用户';
+      const action = isUserTab && originalAction.target === 'page-notes'
+        ? { target: 'search-creators', label: '采本页用户' } : originalAction;
       const btn = document.createElement('button');
       btn.className = 'xhs-helper-fb-pill';
       btn.type = 'button';
@@ -862,6 +885,9 @@
     btn.disabled = true;
     const originalText = btn.textContent;
     const finalOptions = { ...(options || {}) };
+    if (target === 'search-creators' && typeof window.__xhsHelperCollectSearchCreators === 'function') {
+      finalOptions.creators = window.__xhsHelperCollectSearchCreators();
+    }
     // page-notes 场景需要把 XHS 当前排序筛选项 + DOM 可见卡片（noteId + 展示数字）传给 SW
     if (target === 'page-notes') {
       if (typeof window.__xhsHelperDetectSortBy === 'function') {
@@ -875,9 +901,17 @@
         } catch (e) { /* DOM 读取失败回落空集 */ }
       }
     }
+    if ((target === 'creator-notes' || target === 'creator-full') && typeof window.__xhsHelperCollectFeedNoteCards === 'function') {
+      try {
+        const cards = window.__xhsHelperCollectFeedNoteCards(0);
+        finalOptions.visibleNoteCards = cards;
+        finalOptions.visibleNoteIds = cards.map(c => c.noteId);
+      } catch (e) { /* DOM 探测失败时保留现有缓存采集行为 */ }
+    }
     // 按 target 读对应场景的采集数量（设置 modal 中三个独立配置）
     const FLOATBALL_TARGET_KEY = {
       'page-notes': 'xhs_count_feed',
+      'search-creators': 'xhs_count_creator',
       'comments': 'xhs_count_comments',
       'note-full': 'xhs_count_comments',
       'creator-notes': 'xhs_count_creator',
@@ -909,19 +943,26 @@
     safeSendMessage({ type: 'ACTIVE_COLLECT', target, options: finalOptions }, (res) => {
       btn.disabled = false;
       if (isContextInvalid) return;
-      if (chrome.runtime.lastError) {
-        console.warn('[XHS Helper] ACTIVE_COLLECT 发送失败:', chrome.runtime.lastError.message);
+      const status = panel.querySelector('.xhs-helper-fb-status');
+      const setStatus = (message) => {
+        if (status) status.textContent = message;
+        if (state.panelOpen) positionPanel();
+      };
+      const error = chrome.runtime.lastError?.message || (!res?.ok && (res?.error || '未收到采集响应'));
+      if (error) {
+        setStatus(`采集失败：${error}`);
         return;
       }
-      // 反馈：成功 → 已采集；服务端无返回也算视觉成功
-      // 给按钮自身加 aria-live 让屏读 / 辅助技术能感知到状态变化
+      if (target === 'keyword' && res.added === 0) {
+        setStatus('未采到下拉词，请在搜索框输入关键词并展开下拉列表后重试。');
+        return;
+      }
+      setStatus(target === 'keyword' ? `已采集 ${res.added} 个词。`
+        : target === 'search-creators' ? `已处理 ${res.processed} 条用户卡片摘要。`
+          : '采集已发起，可在侧边栏查看进度。');
       btn.classList.add('is-success');
       btn.setAttribute('aria-live', 'polite');
-      // keyword 同步返回 added 数量时直接展示具体数量，比纯 ✓ 更明确
-      const successText = target === 'keyword' && typeof res?.added === 'number' && res.added > 0
-        ? `已采集 ${res.added} 个 ✓`
-        : '已采集 ✓';
-      btn.textContent = successText;
+      btn.textContent = target === 'keyword' || target === 'search-creators' ? '已采集 ✓' : '已发起 ✓';
       setTimeout(() => {
         btn.classList.remove('is-success');
         btn.removeAttribute('aria-live');

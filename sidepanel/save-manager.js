@@ -241,7 +241,7 @@
   /**
    * 生成 README.txt 文本（评审稿 §12 模板，G6）
    * @param {{notes: Object[], creators: Object[], keywords: Object[]}} cls
-   * @param {string} formatLabel - "ZIP（JSON + Markdown + 图片素材）" 等
+   * @param {string} formatLabel - "ZIP（JSON + Markdown + 媒体链接）" 等
    * @returns {string}
    */
   function generateReadme(cls, formatLabel) {
@@ -259,14 +259,13 @@
     lines.push('- notes.md           - 笔记内容（Markdown 可读版）');
     lines.push('- creators.md        - 博主资料');
     lines.push('- keywords.txt       - 下拉词列表');
-    lines.push('- images/            - 笔记封面与配图（按笔记 ID 分子目录）');
     lines.push('');
     lines.push('## 关于图片与视频');
     lines.push('');
     lines.push('由于技术限制，批量导出的图片/视频仅为链接形式。');
     lines.push('批量导出保留原始媒体链接；如需媒体文件，请在单篇笔记页使用媒体下载。');
     lines.push('');
-    lines.push('单笔记的图片/视频下载已包含真实文件（见 images/{noteId}/）。');
+    lines.push('单笔记媒体下载会单独生成 ZIP，包含可下载的图片和视频文件。');
     lines.push('');
     return lines.join('\n');
   }
@@ -385,12 +384,17 @@
       const r = it.raw || {};
       lines.push(`## ${i + 1}. @${r.nickname || '(未知)'}`);
       lines.push('');
+      if (it.collectedAs === 'search-creators') {
+        lines.push('最近采集来自搜索结果卡片，本次仅包含页面展示的摘要字段。');
+        lines.push('');
+      }
       lines.push('| 字段 | 值 |');
       lines.push('|------|-----|');
       lines.push(`| 用户 ID | ${r.userId || r.redId || '-'} |`);
       lines.push(`| 小红书号 | ${r.redId || '-'} |`);
       lines.push(`| 性别 | ${r.gender || '-'} |`);
       lines.push(`| 粉丝 | ${r.stats?.fans || r.fansCount || '-'} |`);
+      if (it.collectedAs === 'search-creators') lines.push(`| 笔记数 | ${r.noteCount || '-'} |`);
       lines.push(`| 获赞与收藏 | ${r.stats?.interaction || r.interactionCount || '-'} |`);
       lines.push('');
       if (r.desc) {
@@ -507,6 +511,11 @@
         const r = it.raw || {};
         lines.push(`【${i + 1}】@${r.nickname || '-'}`);
         lines.push(`ID：${r.userId || r.redId || '-'}`);
+        if (it.collectedAs === 'search-creators') {
+          lines.push('最近采集：搜索结果卡片（本次仅含页面展示的摘要字段）');
+          if (r.redId) lines.push(`小红书号：${r.redId}`);
+          if (r.noteCount) lines.push(`笔记数：${r.noteCount}`);
+        }
         // 统计字段聚合到一行（缺省字段不展示）
         const statsParts = [];
         if (r.gender) statsParts.push(`性别：${r.gender}`);
@@ -562,7 +571,7 @@
    */
   async function buildZipBlob(cls) {
     const zip = new JSZip();
-    zip.file('README.txt', generateReadme(cls, 'ZIP（JSON + Markdown + 图片素材）'));
+    zip.file('README.txt', generateReadme(cls, 'ZIP（JSON + Markdown + 媒体链接）'));
     zip.file('data.json', generateDataJson(cls));
     if (cls.notes.length > 0) zip.file('notes.md', generateNotesMd(cls.notes));
     if (cls.creators.length > 0) zip.file('creators.md', generateCreatorsMd(cls.creators));

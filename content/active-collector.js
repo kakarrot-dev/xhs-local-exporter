@@ -40,7 +40,7 @@
    */
   const SCROLL_BUDGET_RATIO = 0.25;
 
-  /** 连续多少次滚动后页面 scrollHeight 无变化即判定"到底" */
+  /** 在滚动底部连续多少次 scrollHeight 无变化即判定"到底" */
   const STILLNESS_LIMIT = 3;
 
   /** G4 档位边界（条数）与对应间隔（毫秒） */
@@ -81,8 +81,26 @@
   /** 滚动幅度兜底值（用于容器/视口高度过小时） */
   const SCROLL_DELTA_FLOOR = 400;
 
+  const NOTE_CARD_LINKS = 'a[href*="/explore/"], a[href*="/search_result/"], a[href*="/user/profile/"]';
+
+  /** 从卡片链接读取笔记 ID；博主页链接必须属于当前博主。 */
+  function noteIdFromCardLink(anchor) {
+    try {
+      const href = anchor.getAttribute('href') || '';
+      const path = new URL(href, location.href).pathname;
+      const feed = path.match(/^\/(?:explore|search_result)\/([0-9a-z]{16,32})\/?$/i);
+      if (feed) return feed[1];
+      const profile = path.match(/^\/user\/profile\/([^/]+)\/([0-9a-z]{16,32})\/?$/i);
+      const currentProfile = new URL(location.href).pathname.match(/^\/user\/profile\/([^/]+)/i);
+      return profile && currentProfile && profile[1] === currentProfile[1] ? profile[2] : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   /** 详情阶段：modal 关闭后等待动画消失的固定延时（毫秒） */
   const DETAIL_MODAL_CLOSE_WAIT_MS = 400;
+  const DETAIL_MODAL_CLOSE_MAX_ATTEMPTS = 10;
 
   /** 详情阶段：点击卡片到详情 API 返回的最低等待（毫秒，与 G4 取较大值） */
   const DETAIL_MIN_WAIT_MS = 2000;
@@ -143,17 +161,28 @@
     const seen = new Set();
     const out = [];
     try {
-      const anchors = document.querySelectorAll('a[href*="/explore/"], a[href*="/search_result/"]');
+      const anchors = document.querySelectorAll(NOTE_CARD_LINKS);
       for (const a of anchors) {
-        const href = a.getAttribute('href') || '';
-        const m = href.match(/\/(?:explore|search_result)\/([0-9a-z]{16,32})/i);
-        if (!m) continue;
-        const nid = m[1];
+        const nid = noteIdFromCardLink(a);
+        if (!nid) continue;
+        // 切换搜索分类或筛选后，宿主可能保留已隐藏的旧卡片；只采当前渲染的结果。
+        if (!a.getClientRects().length || getComputedStyle(a).visibility !== 'visible') continue;
         if (seen.has(nid)) continue;
         seen.add(nid);
         const card = a.closest('[class*="note-item"], [class*="note-card"], section[data-index]') || a.parentElement;
         const displayValue = card ? extractCardDisplayValue(card) : '';
-        out.push({ noteId: nid, displayValue });
+        const summary = { noteId: nid, displayValue };
+        if (card && typeof card.querySelector === 'function' && /^\/user\/profile\/[^/]+\/?$/i.test(new URL(location.href).pathname)) {
+          const getText = selector => (card.querySelector(selector)?.textContent || '').trim();
+          const displayTitle = getText('.footer .title');
+          const likedCount = getText('.like-wrapper .count');
+          const authorNickname = getText('.author-wrapper .author .name');
+          if (displayTitle) summary.displayTitle = displayTitle;
+          if (likedCount) summary.likedCount = likedCount;
+          if (authorNickname) summary.authorNickname = authorNickname;
+          summary.source = 'creator-card';
+        }
+        out.push(summary);
         if (limit && out.length >= limit) break;
       }
     } catch (e) {
@@ -169,6 +198,38 @@
    */
   function collectFeedNoteIds(limit) {
     return collectFeedNoteCards(limit).map(c => c.noteId);
+  }
+
+  /** 用户搜索结果仅包含卡片摘要，不代表博主主页的完整资料。 */
+  function collectSearchCreators(limit = 0) {
+    const active = document.querySelector('.content-container .channel.active');
+    if (!active || active.textContent.trim() !== '用户') return [];
+    const seen = new Set();
+    const results = [];
+    for (const card of document.querySelectorAll('.user-list-item')) {
+      if (!card.getClientRects().length || getComputedStyle(card).visibility !== 'visible') continue;
+      const anchor = card.querySelector('a[href*="/user/profile/"]');
+      if (!anchor) continue;
+      let id;
+      try { id = new URL(anchor.getAttribute('href'), location.href).pathname.match(/^\/user\/profile\/([\da-z]+)\/?$/i)?.[1]; }
+      catch (e) { continue; }
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const getText = selector => (card.querySelector(selector)?.textContent || '').trim();
+      const item = { userId: id, source: 'search-user-card' };
+      const nickname = getText('.user-name');
+      const redId = getText('.user-desc').replace(/^小红书号\s*[:：]\s*/, '').trim();
+      const details = Array.from(card.querySelectorAll('.user-desc-box'), el => el.textContent || '').join(' ');
+      const fans = details.match(/粉丝\s*[·・:：]?\s*([\d.,]+\s*(?:万|千|w|k)?)/i)?.[1]?.trim();
+      const notes = details.match(/笔记\s*[·・:：]?\s*([\d.,]+\s*(?:万|千|w|k)?)/i)?.[1]?.trim();
+      if (nickname) item.nickname = nickname;
+      if (redId) item.redId = redId;
+      if (fans) item.fansCount = fans;
+      if (notes) item.noteCount = notes;
+      results.push(item);
+      if (limit && results.length >= limit) break;
+    }
+    return results;
   }
 
   /**
@@ -397,6 +458,14 @@
     return document.documentElement.scrollHeight || document.body.scrollHeight || 0;
   }
 
+  /** 高页面高度不变并不表示已到底，还须确认滚动位置。 */
+  function isAtScrollBottom(container, height) {
+    const top = container ? container.scrollTop : window.scrollY;
+    const viewport = container ? container.clientHeight : window.innerHeight;
+    if (!Number.isFinite(top) || !Number.isFinite(viewport) || !height) return true;
+    return top + viewport >= height - 10;
+  }
+
   /**
    * 上报进度给 service-worker，由 SW 再转发给 sidepanel
    * @param {'start'|'scroll'|'done'|'stopped'|'error'} stage - 阶段
@@ -427,6 +496,25 @@
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
+  /** 获取会话中实际接收的笔记，避免分页虚拟列表只保留当前屏的卡片。 */
+  function getCreatorCollectedNoteIds() {
+    return new Promise((resolve, reject) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'GET_CREATOR_COLLECTED_NOTE_IDS' }, response => {
+          const error = chrome.runtime.lastError;
+          if (error || !response?.ok || !Array.isArray(response.noteIds)) {
+            reject(new Error(response?.error || '无法确认本次博主笔记，请刷新后重试'));
+            return;
+          }
+          resolve(response.noteIds);
+        });
+      } catch (e) {
+        if (isInvalidatedContextError(e)) isContextInvalid = true;
+        reject(e);
+      }
+    });
+  }
+
   // ==================== 主流程 ====================
 
   /**
@@ -447,16 +535,9 @@
       console.log('[XHS Helper Collector] 旧任务被新任务接管');
     }
 
-    let count = parseTargetCount(options?.count, target);
-    // creator-notes 场景：把 count 截断为博主笔记总数（探测得到时），避免设 50 但博主只有 8 篇时无谓滚动
-    if (target === 'creator-notes') {
-      const total = detectCreatorNoteTotalCount();
-      if (total > 0 && count > total) {
-        count = total;
-      }
-    }
+    const count = parseTargetCount(options?.count, target);
     const maxAttempts = computeMaxAttempts(count);
-    const task = { target, count, scrolled: 0, stopped: false };
+    const task = { target, count, scrolled: 0, stopped: false, failed: false };
     currentTask = task;
 
     const scrollEl = findScrollTarget(target);
@@ -484,22 +565,33 @@
     // 快速完成路径（creator-notes）：博主页 DOM 可见笔记 >= count，跳过列表滚动阶段
     // withDetail=true 仍进入详情阶段拿正文；withDetail=false 直接 done
     if (target === 'creator-notes') {
+      let visibleIds = [];
       try {
-        const visibleIds = collectVisibleNoteIds(count + 5);
-        if (visibleIds.length >= count) {
-          notifyProgress('start', { target, count, maxAttempts: 0 });
+        visibleIds = collectVisibleNoteIds(count + 5);
+      } catch (e) {
+        // visible 探测失败 → 走默认滚动流程
+      }
+      if (visibleIds.length >= count) {
+        notifyProgress('start', { target, count, maxAttempts: 0 });
+        try {
           if (options?.withDetail && currentTask === task && !task.stopped) {
             await runDetailPhase(task, count);
           }
+        } catch (e) {
           if (currentTask === task) {
+            task.failed = true;
+            notifyProgress('error', { target, message: e.message });
+            console.warn('[XHS Helper Collector] 任务异常:', e.message);
+          }
+        }
+        if (currentTask === task) {
+          if (!task.failed) {
             const finalStage = task.stopped ? 'stopped' : 'done';
             notifyProgress(finalStage, { target, scrolled: 0, reason: 'all-visible' });
-            currentTask = null;
           }
-          return;
+          currentTask = null;
         }
-      } catch (e) {
-        // visible 探测失败 → 走默认滚动流程
+        return;
       }
     }
 
@@ -516,9 +608,9 @@
         const delay = computeIntervalMs(count);
         notifyProgress('scroll', { target, scrolled: i + 1, nextDelayMs: delay });
         await sleep(delay);
-        // 到底检测：滚动+延时后高度仍无变化连续 STILLNESS_LIMIT 次 → 判定已到底
+        // 只有到达底部且高度连续不变时才能判定到底；长列表可能多次滚动高度都不变。
         const h = readScrollHeight(scrollEl);
-        if (h === lastHeight) {
+        if (h === lastHeight && isAtScrollBottom(scrollEl, h)) {
           stillCount++;
           if (stillCount >= STILLNESS_LIMIT) break;
         } else {
@@ -533,21 +625,26 @@
         await runDetailPhase(task, count);
       }
     } catch (e) {
-      notifyProgress('error', { target, message: e.message });
-      console.warn('[XHS Helper Collector] 任务异常:', e.message);
+      if (currentTask === task) {
+        task.failed = true;
+        notifyProgress('error', { target, message: e.message });
+        console.warn('[XHS Helper Collector] 任务异常:', e.message);
+      }
     }
 
     // 只有"我仍是 currentTask"时才广播终态 + 清空（被取代时由新任务负责）
     if (currentTask === task) {
-      const finalStage = task.stopped ? 'stopped' : 'done';
-      notifyProgress(finalStage, { target, scrolled: task.scrolled });
+      if (!task.failed) {
+        const finalStage = task.stopped ? 'stopped' : 'done';
+        notifyProgress(finalStage, { target, scrolled: task.scrolled });
+      }
       currentTask = null;
     }
   }
 
   /**
    * 从当前 DOM 收集博主主页可见的笔记卡片，提取 noteId 数组
-   * 小红书博主主页笔记卡的链接形如 `/explore/{noteId}?xsec_token=...`
+   * 博主笔记卡可能使用 `/explore/{noteId}` 或 `/user/profile/{userId}/{noteId}`。
    * 同一 noteId 可能在 DOM 中出现多次（hover/copy 等场景），按出现顺序去重
    * @param {number} limit - 最多取前 N 条（与用户的 count 对齐）
    * @returns {string[]} 唯一的 noteId 数组（按 DOM 顺序）
@@ -555,12 +652,9 @@
   function collectVisibleNoteIds(limit) {
     const seen = new Set();
     const out = [];
-    const anchors = document.querySelectorAll('a[href*="/explore/"]');
-    for (const a of anchors) {
-      const href = a.getAttribute('href') || '';
-      const m = href.match(/\/explore\/([0-9a-z]{16,32})/i);
-      if (!m) continue;
-      const nid = m[1];
+    for (const anchor of document.querySelectorAll(NOTE_CARD_LINKS)) {
+      const nid = noteIdFromCardLink(anchor);
+      if (!nid || !anchor.getClientRects().length || getComputedStyle(anchor).visibility !== 'visible') continue;
       if (seen.has(nid)) continue;
       seen.add(nid);
       out.push(nid);
@@ -576,7 +670,13 @@
    */
   function findNoteCardByNoteId(noteId) {
     try {
-      return document.querySelector(`a[href*="/explore/${noteId}"]`);
+      for (const anchor of document.querySelectorAll(NOTE_CARD_LINKS)) {
+        if (noteIdFromCardLink(anchor) !== noteId) continue;
+        // 同一卡片可能有 display:none 的占位链接，点击它不会打开详情。
+        if (anchor.getClientRects().length === 0 || getComputedStyle(anchor).visibility !== 'visible') continue;
+        return anchor;
+      }
+      return null;
     } catch (e) {
       return null;
     }
@@ -609,17 +709,35 @@
    * @param {number} count - 用户期望的总数量（用于 G4 档位计算）
    */
   async function runDetailPhase(task, count) {
-    const noteIds = collectVisibleNoteIds(count);
+    const noteIds = (await getCreatorCollectedNoteIds()).slice(0, count);
+    const profilePath = new URL(location.href).pathname;
     if (noteIds.length === 0) {
       notifyProgress('detail-start', { target: task.target, detailScrolled: 0, detailTotal: 0 });
       return;
+    }
+    // 长列表可能替换屏外卡片；从顶部开始按原列表顺序寻找各笔记。
+    if (Number.isFinite(window.scrollY) && window.scrollY > 0 && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      await sleep(computeIntervalMs(count));
     }
     notifyProgress('detail-start', { target: task.target, detailScrolled: 0, detailTotal: noteIds.length });
 
     for (let i = 0; i < noteIds.length; i++) {
       if (currentTask !== task || task.stopped) break;
       const nid = noteIds[i];
-      const card = findNoteCardByNoteId(nid);
+      let card = findNoteCardByNoteId(nid);
+      // 若卡片尚未渲染，沿页面正常滚动并等待宿主加载，保留原有频率与停止边界。
+      for (let attempt = 0; !card && attempt < computeMaxAttempts(count); attempt++) {
+        if (currentTask !== task || task.stopped) break;
+        const before = window.scrollY;
+        performScroll(null);
+        const delay = computeIntervalMs(count);
+        notifyProgress('scroll', { target: task.target, scrolled: task.scrolled, nextDelayMs: delay });
+        await sleep(delay);
+        card = findNoteCardByNoteId(nid);
+        if (!card && window.scrollY === before && isAtScrollBottom(null, readScrollHeight(null))) break;
+      }
+      if (currentTask !== task || task.stopped) break;
       if (!card) {
         notifyProgress('detail-skip', {
           target: task.target,
@@ -656,6 +774,7 @@
       if (currentTask !== task || task.stopped) break;
       // 风控检测：modal 打开后页面出现"无法浏览/扫码"提示就立即停止本轮采集
       if (isRiskControlActive()) {
+        task.failed = true;
         notifyProgress('error', {
           target: task.target,
           message: '已触发小红书风控，请稍后重试（建议减少数量或登录小红书 App 解锁）',
@@ -667,7 +786,14 @@
         break;
       }
       closeNoteDetailModal();
-      await sleep(DETAIL_MODAL_CLOSE_WAIT_MS);
+      // 宿主关闭弹窗后会异步回到博主页；路由尚未返回时无法定位下一张主页卡片。
+      for (let attempt = 0; attempt < DETAIL_MODAL_CLOSE_MAX_ATTEMPTS; attempt++) {
+        await sleep(DETAIL_MODAL_CLOSE_WAIT_MS);
+        if (currentTask !== task || task.stopped || new URL(location.href).pathname === profilePath) break;
+      }
+      if (currentTask === task && !task.stopped && new URL(location.href).pathname !== profilePath) {
+        throw new Error('笔记详情关闭后未能返回博主主页，请手动关闭后重试');
+      }
     }
   }
 
@@ -691,46 +817,6 @@
       return RISK_CONTROL_TEXT_PATTERN.test(t);
     } catch (e) {
       return false;
-    }
-  }
-
-  /**
-   * 探测博主页 DOM 中显示的「笔记总数」—— 博主主页昵称下方的孤立大数字
-   * 用于 cap 用户输入的 count：博主只有 8 篇时，count=50 会被截断到 8，避免无谓滚动
-   * 检测策略：
-   *   1. 在 .user-page / .user-info 内找纯数字叶子元素
-   *   2. 排除「关注 / 粉丝 / 获赞 / 收藏」统计行的数字（这些字段同行带 label）
-   *   3. 取第一个孤立数字作为笔记总数
-   * 小红书 DOM 类名可能变，检测失败返回 -1
-   * @returns {number} 笔记总数；-1 表示未探到
-   */
-  function detectCreatorNoteTotalCount() {
-    try {
-      const scope = document.querySelector('.user-page')
-        || document.querySelector('.user-info')
-        || document.querySelector('[class*="user-page"]')
-        || document;
-      const candidates = scope.querySelectorAll('div, span');
-      for (const el of candidates) {
-        if (el.children.length > 0) continue;
-        const t = (el.textContent || '').trim();
-        if (!/^[\d,.]+\s*(?:万|w|k|千)?$/i.test(t)) continue;
-        const parent = el.parentElement;
-        const parentText = parent ? (parent.textContent || '').trim() : '';
-        // 排除统计行（同 row 含关注/粉丝/获赞/收藏 label 的数字）
-        if (/关注|粉丝|获赞|收藏/.test(parentText)) continue;
-        const n = parseInt(t.replace(/,/g, ''), 10);
-        if (Number.isFinite(n) && n >= 0) {
-          // 简单单位换算（万 → ×10000）
-          if (/万|w/i.test(t)) return n * 10000;
-          if (/千|k/i.test(t)) return n * 1000;
-          return n;
-        }
-      }
-      return -1;
-    } catch (e) {
-      console.warn('[XHS Helper Collector] detectCreatorNoteTotalCount 异常:', e.message);
-      return -1;
     }
   }
 
@@ -771,6 +857,12 @@
       startCollect(msg.target, msg.options || {});
     } else if (msg.type === 'STOP_COLLECT') {
       stopCollect();
+    } else if (msg.type === 'GET_SEARCH_KEYWORD') {
+      const input = document.querySelector(
+        '#search-input, #search-input-in-feeds, textarea[placeholder*="搜索"], input[type="search"], input[placeholder*="搜索"], header input[type="text"], .search-bar input',
+      );
+      sendResponse({ keyword: input?.value?.trim() || '' });
+      return true;
     } else if (msg.type === 'GET_PAGE_SORT') {
       // 一次性返回采集所需的页面元数据：当前排序 + DOM 可见卡片（含展示数字）
       // SW 用 displayValue 反推 sortBy（值比对法），并用 noteId 列表做白名单
@@ -787,6 +879,7 @@
   // 同一 ISOLATED world 内，让 inline-buttons.js / floatball.js 直接读结果，避免重复实现
   try {
     window.__xhsHelperDetectSortBy = detectSortBy;
+    window.__xhsHelperCollectSearchCreators = collectSearchCreators;
     window.__xhsHelperCollectFeedNoteIds = collectFeedNoteIds;
     window.__xhsHelperCollectFeedNoteCards = collectFeedNoteCards;
   } catch (e) { /* iframe / sandbox 环境忽略 */ }

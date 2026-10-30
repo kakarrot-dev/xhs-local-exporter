@@ -17,7 +17,7 @@ const API_PATTERNS = {
   subComments: /\/api\/sns\/web\/v2\/comment\/sub\/page/,
   userProfile: /\/api\/sns\/web\/v1\/user\/otherinfo/,
   userNotes: /\/api\/sns\/web\/v1\/user_posted/,
-  noteList: /\/api\/sns\/web\/v1\/(search\/notes|homefeed)/,
+  noteList: /\/api\/sns\/web\/(?:v[12]\/search\/notes|v1\/homefeed)/,
   searchSuggest: /\/api\/sns\/web\/v1\/search\/recommend/,
   searchSug: /\/api\/sns\/web\/v1\/sug/,
 };
@@ -30,6 +30,10 @@ const SSR_EXTRACT_DELAY = 500;
 const SSR_ROUTE_CHANGE_DELAY = 1000;
 
 // ========== API 匹配与广播 ==========
+
+// MAIN 和 ISOLATED 两组 document_start 脚本的执行顺序不能保证。
+// 暂存当前页面首屏数据，供 extractor 注册监听后补收。
+const initialStateMessages = new Map();
 
 /**
  * 根据 URL 匹配 API 类型
@@ -50,12 +54,22 @@ function matchPattern(url) {
  * @param {Object} data - API 响应的 JSON 数据
  */
 function broadcastData(apiType, url, data) {
-  window.postMessage({
+  const message = {
     source: 'xhs-interceptor',
     type: 'API_INTERCEPTED',
     payload: { apiType, url, data, timestamp: Date.now() }
-  }, window.location.origin);
+  };
+  if (url.startsWith('ssr://')) initialStateMessages.set(apiType, { pageUrl: location.href, message });
+  window.postMessage(message, window.location.origin);
 }
+
+window.addEventListener('message', (event) => {
+  if (event.source !== window || event.origin !== window.location.origin) return;
+  if (event.data?.source !== 'xhs-extractor' || event.data?.type !== 'EXTRACTOR_READY') return;
+  for (const { pageUrl, message } of initialStateMessages.values()) {
+    if (pageUrl === location.href) window.postMessage(message, window.location.origin);
+  }
+});
 
 // ========== Fetch 拦截 ==========
 
@@ -359,15 +373,46 @@ function extractInitialState() {
 
 // ========== 生命周期 ==========
 
+// SSR 的赋值可能在 DOMContentLoaded 之前被 hydration 清除。仅在属性尚不存在时
+// 暂时观察首次赋值；写入后立刻恢复普通数据属性，避免长期改变页面对象行为。
+let initialStateSetter = null;
+if (!Object.prototype.hasOwnProperty.call(window, '__INITIAL_STATE__')) {
+  initialStateSetter = function(value) {
+    if (value === undefined) return;
+    Object.defineProperty(window, '__INITIAL_STATE__', {
+      value, writable: true, enumerable: true, configurable: true,
+    });
+    extractInitialState();
+  };
+  try {
+    Object.defineProperty(window, '__INITIAL_STATE__', {
+      configurable: true, enumerable: true,
+      get() { return undefined; }, set: initialStateSetter,
+    });
+  } catch (e) {
+    initialStateSetter = null;
+  }
+}
+
+function stopWatchingInitialState() {
+  const descriptor = Object.getOwnPropertyDescriptor(window, '__INITIAL_STATE__');
+  if (initialStateSetter && descriptor?.set === initialStateSetter) {
+    delete window.__INITIAL_STATE__;
+  }
+  initialStateSetter = null;
+}
+
 // DOMContentLoaded 时先同步提取：XHS hydration 可能很快清掉 __INITIAL_STATE__，
 // 延迟到 500ms 才读取会丢失首屏 feed。延时调用仅作为状态尚未就绪时的兜底。
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
     extractInitialState();
+    stopWatchingInitialState();
     setTimeout(extractInitialState, SSR_EXTRACT_DELAY);
   });
 } else {
   extractInitialState();
+  stopWatchingInitialState();
   setTimeout(extractInitialState, SSR_EXTRACT_DELAY);
 }
 

@@ -49,7 +49,7 @@
 
   <!-- ExportModal 容器 -->
   <div id="export-modal" class="modal-overlay" hidden>
-    <div class="modal-mock" role="dialog" aria-labelledby="export-modal-title">
+    <div class="modal-mock" role="dialog" aria-modal="true" aria-labelledby="export-modal-title" aria-describedby="export-modal-desc">
       <h4 id="export-modal-title">选择导出格式</h4>
       <p id="export-modal-desc">将选中的数据导出到本地文件。</p>
       <div id="export-options" class="export-options">
@@ -65,7 +65,7 @@
 
   <!-- 确认弹窗（清空 / 导出全部） -->
   <div id="confirm-modal" class="modal-overlay" hidden>
-    <div class="modal-mock" role="dialog" aria-labelledby="confirm-modal-title">
+    <div class="modal-mock" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-desc">
       <h4 id="confirm-modal-title">确认</h4>
       <p id="confirm-modal-desc"></p>
       <div class="modal-actions">
@@ -76,7 +76,7 @@
   </div>
 
   <div id="settings-modal" class="modal-overlay" hidden>
-    <div class="modal-mock" role="dialog" aria-labelledby="settings-modal-title">
+    <div class="modal-mock" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
       <h4 id="settings-modal-title">采集数量设置</h4>
       <p class="settings-modal-desc">为三种场景分别设置采集数量上限。所有页面内嵌按钮、悬浮球都会读取这里的设定。</p>
       <div class="settings-rows">
@@ -105,11 +105,11 @@
         <div class="settings-row-block">
           <div class="settings-row">
             <label for="settings-creator-count">
-              博主笔记
-              <span class="settings-row-tip" title="默认 20 篇 · 每篇都要打开详情页，耗时高、易触发限流。建议先 20 起步，再视需要分批扩量。" aria-label="默认 20 篇，每篇打开详情耗时较高">ⓘ</span>
+              博主笔记 / 搜索用户
+              <span class="settings-row-tip" title="默认 20 条 · 博主笔记含内容采集会逐篇打开详情页，耗时较高。搜索用户采集当前已加载的卡片摘要。" aria-label="默认 20 条；博主笔记含内容采集会逐篇打开详情">ⓘ</span>
             </label>
             <input id="settings-creator-count" type="text" class="input-mini" inputmode="numeric" />
-            <span class="settings-row-unit">篇</span>
+            <span class="settings-row-unit">条</span>
           </div>
           <p id="settings-creator-hint" class="settings-row-hint"></p>
         </div>

@@ -26,8 +26,8 @@ const PAGE_TYPE = {
 };
 
 /**
- * ACTIVE_COLLECT 会话默认有效期（毫秒）
- * 超过后即使没收到 done/stopped，也认为会话失效
+ * ACTIVE_COLLECT 会话空闲有效期（毫秒）
+ * 持续收到当前任务进度时续期；长时间无进度则失效。
  */
 const COLLECT_SESSION_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -63,7 +63,7 @@ const tabPageType = new Map();
 /**
  * 每个 tab 最新拦截到的"搜索下拉词候选"
  * 用户主动点击「采下拉词」时把候选转入中转站为新一组
- * @type {Map<number, Object[]>}
+ * @type {Map<number, {keyword: string, candidates: Object[]}>}
  */
 const pendingSearchSuggest = new Map();
 
@@ -268,7 +268,29 @@ function resolveNoteMeta(tabData, noteId) {
  * @param {string} apiType - data 类型
  * @param {Object|Object[]} data - parse 后的数据
  */
-async function syncToMidStation(tabId, apiType, data) {
+/** 不让不完整响应以空值覆盖先前采到的正文或图片。 */
+function preserveUnavailableDetailFields(note) {
+  if (!note?.detailAvailability) return note;
+  const result = { ...note };
+  if (!note.detailAvailability.description) delete result.desc;
+  if (!note.detailAvailability.images) {
+    delete result.images;
+    if (result.type !== 'video') delete result.mediaUrls;
+  }
+  return result;
+}
+
+/** 区分收到响应与确认正文、图片字段可用。 */
+function recordCreatorDetail(session, note) {
+  session.detailReceivedIds.add(note.noteId);
+  if (note.detailAvailability?.description && note.detailAvailability?.images) {
+    session.detailCompleteIds.add(note.noteId);
+  } else {
+    session.detailCompleteIds.delete(note.noteId);
+  }
+}
+
+async function syncToMidStation(tabId, apiType, data, apiUrl) {
   if (!data) return;
   const session = collectSessions.get(tabId);
   const collectedAs = session?.target || null;
@@ -285,9 +307,12 @@ async function syncToMidStation(tabId, apiType, data) {
         // 兜底：没识别到 ctx.noteId 就取 data 最近一条（通常对应当前笔记），不全量入
         const ctxNoteId = tabPageType.get(tabId)?.context?.noteId || null;
         const isSingleNoteTarget = session?.target && session.target.startsWith('note-');
-        const payload = isSingleNoteTarget
+        let payload = isSingleNoteTarget
           ? (ctxNoteId ? data.filter(n => n.noteId === ctxNoteId) : data.slice(-1))
           : data;
+        if (session?.target === 'creator-notes' && apiType === 'noteDetailList') {
+          payload = payload.filter(n => session.collectedNoteIds.has(n.noteId));
+        }
         if (payload.length > 0) {
           // page-notes 场景：按 visibleNoteIds 白名单过滤 + targetCount 截断 + 注入 sortBy + 卡片展示数字
           // 让最终入中转站的笔记与小红书页面 UI 一致，且数量与 UI 输入对齐
@@ -311,7 +336,9 @@ async function syncToMidStation(tabId, apiType, data) {
               const display = cardDisplayMap.get(n.noteId);
               if (display) extras.displayValue = display;
             }
-            return projectNoteRawByTarget({ ...n, ...extras }, session?.target);
+            const projected = projectNoteRawByTarget({ ...n, ...extras }, session?.target);
+            return session?.target === 'creator-notes' && apiType === 'noteDetailList'
+              ? preserveUnavailableDetailFields(projected) : projected;
           });
           if (toAdd.length > 0) {
             if (session?.target === 'page-notes') {
@@ -319,6 +346,9 @@ async function syncToMidStation(tabId, apiType, data) {
               reserveSessionAdded(tabId, toAdd.length);
             }
             await midStation.addBatch('note', toAdd, collectedAs);
+            if (session?.target === 'creator-notes' && session.withDetail && apiType === 'noteDetailList') {
+              for (const note of toAdd) recordCreatorDetail(session, note);
+            }
           }
         }
       }
@@ -331,18 +361,29 @@ async function syncToMidStation(tabId, apiType, data) {
       break;
     case 'userNotes':
       if (Array.isArray(data) && data.length > 0) {
-        // visibleNoteIds 白名单过滤：跟 page-notes 一致，只入站当前页面看得见的笔记
+        // 启动时先按点击时的卡片顺序完成快照，再接纳同期 API 返回的后续页。
+        if (session?.target === 'creator-notes' && session.initializing) {
+          session.deferredUserNotes.push({ data, apiUrl });
+          break;
+        }
+        // 首屏快照按点击时的卡片过滤；滚动期间同一博主的分页响应允许新增笔记。
+        // 没有 user_id 的响应只接受首屏可见卡片，避免旧页面的数据混入。
         let toAdd = data;
-        if (Array.isArray(session?.visibleNoteIds) && session.visibleNoteIds.length > 0) {
+        let responseUserId = null;
+        try { responseUserId = new URL(apiUrl, 'https://www.xiaohongshu.com').searchParams.get('user_id'); } catch (e) { /* 无效地址走可见卡片过滤 */ }
+        if (responseUserId && session?.creatorUserId && responseUserId !== session.creatorUserId) break;
+        if (!responseUserId && Array.isArray(session?.visibleNoteIds) && session.visibleNoteIds.length > 0) {
           const allow = new Set(session.visibleNoteIds);
           toAdd = toAdd.filter(n => allow.has(n.noteId));
         }
+        toAdd = toAdd.filter(n => n.noteId && !session?.collectedNoteIds?.has(n.noteId));
         // 按剩余 quota 截断：避免 user_posted 多次返回累积超过 targetCount
         const remaining = computeRemainingQuota(session);
         if (remaining !== null) {
           toAdd = toAdd.slice(0, remaining);
         }
         if (toAdd.length > 0) {
+          toAdd.forEach(n => session?.collectedNoteIds?.add(n.noteId));
           reserveSessionAdded(tabId, toAdd.length);
           await midStation.addBatch('note', toAdd.map(n => ({ ...n, source: 'creator-notes' })), collectedAs);
         }
@@ -441,18 +482,39 @@ async function startCollectSession(tabId, target, targetCount, extra) {
     sessionAddedCount: 0,
     // creator-notes 详情阶段标记：列表达 count 后不主动 STOP_COLLECT，让 content 继续进详情阶段
     withDetail: !!extra?.withDetail,
+    creatorUserId: tabPageType.get(tabId)?.context?.userId || null,
+    collectedNoteIds: new Set(),
+    detailReceivedIds: new Set(),
+    detailCompleteIds: new Set(),
+    writeFailed: false,
+    deferredUserNotes: [],
+    initializing: target === 'creator-notes',
+    pendingWrites: new Set(),
   });
+  const startingSession = collectSessions.get(tabId);
   // creator-notes 场景：给 SSR userNotes 提取（interceptor 默认延迟 500ms）+
   // user_posted API 首次返回留时间，避免点按钮太快导致 dataManager 还没数据
   if (target === 'creator-notes') {
     await new Promise(r => setTimeout(r, 1500));
+    while (startingSession.pendingWrites.size) {
+      await Promise.all([...startingSession.pendingWrites]);
+    }
+    if (collectSessions.get(tabId) !== startingSession) {
+      return { started: false, alreadyReached: false, error: '采集已停止' };
+    }
   }
   // 把 target 作为 collectedAs 传递，让列表标签反映用户的采集动作
-  snapshotExistingDataToMidStation(tabId, apiTypes, target, {
+  await snapshotExistingDataToMidStation(tabId, apiTypes, target, {
     sortBy: extra?.sortBy || null,
     visibleNoteIds: Array.isArray(extra?.visibleNoteIds) ? extra.visibleNoteIds : null,
     visibleNoteCards: Array.isArray(extra?.visibleNoteCards) ? extra.visibleNoteCards : null,
   });
+  startingSession.initializing = false;
+  for (const response of startingSession.deferredUserNotes) {
+    if (collectSessions.get(tabId) !== startingSession) break;
+    await syncToMidStation(tabId, 'userNotes', response.data, response.apiUrl);
+  }
+  startingSession.deferredUserNotes.length = 0;
   // 启动时如果已达目标，避免给 content 发 ACTIVE_COLLECT 后再 race STOP_COLLECT，
   // 直接结束会话 + 主动通知 sidepanel '完成'，避免按钮卡在"采集中"
   // page-notes 场景：snapshot 同步预占额度后 reserveSessionAdded 可能已主动 endCollectSession，
@@ -462,7 +524,11 @@ async function startCollectSession(tabId, target, targetCount, extra) {
     broadcastCollectProgress(tabId, { target, stage: 'done', scrolled: 0 });
     return { started: false, alreadyReached: true };
   }
-  if (session.targetCount) {
+  if (target === 'page-notes' && !session.sessionAddedCount) {
+    endCollectSession(tabId);
+    return { started: false, alreadyReached: false, error: '尚未捕获当前筛选结果，请等待加载完成后重试' };
+  }
+  if (session.targetCount && !(target === 'creator-notes' && session.withDetail)) {
     const collected = getCollectedCountForSession(tabId, session);
     if (collected >= session.targetCount) {
       endCollectSession(tabId);
@@ -505,7 +571,7 @@ function endCollectSession(tabId) {
  * 读取当前会话对应 target 已采集到的条数
  * 不同 target 对应不同的 dataManager 字段：
  *   - comments → commentsByNote[ctx.noteId].length
- *   - creator-notes → userNotesByUser[ctx.userId].length
+ *   - creator-notes → 本次会话已接收的笔记数量
  *   - page-notes → noteList.length
  * 其他 target（note-detail / creator-profile / 各种 note-* 单条采集）无"数量"语义，返回 0
  * @param {number} tabId - 标签页 ID
@@ -514,8 +580,7 @@ function endCollectSession(tabId) {
  */
 function getCollectedCountForSession(tabId, session) {
   if (!session) return 0;
-  const tabData = dataManager.getTabData(tabId);
-  if (!tabData) return 0;
+  const tabData = dataManager.getTabData(tabId) || {};
   const ctx = tabPageType.get(tabId)?.context || {};
   switch (session.target) {
     case 'comments':
@@ -526,11 +591,8 @@ function getCollectedCountForSession(tabId, session) {
       if (!noteId) return 0;
       return (tabData.commentsByNote?.[noteId] || []).length;
     }
-    case 'creator-notes': {
-      const uid = ctx.userId;
-      if (!uid) return 0;
-      return (tabData.userNotesByUser?.[uid] || []).length;
-    }
+    case 'creator-notes':
+      return session.sessionAddedCount || 0;
     case 'page-notes':
       // 用本次会话实际写入中转站的条数（已经按 targetCount 截断过）作为对照，
       // 而不是 tabData.noteList.length —— 后者会把页面预加载的 30+ 条全算上，
@@ -640,6 +702,7 @@ function reserveSessionAdded(tabId, delta) {
 function maybeStopOnTargetReached(tabId) {
   const session = collectSessions.get(tabId);
   if (!session || !session.targetCount) return;
+  if (session.initializing) return;
   // creator-notes withDetail 模式：列表达 count 后不主动停止 —— 否则 task.stopped=true
   // 会让 active-collector 跳过详情阶段（runDetailPhase），用户拿不到正文
   if (session.target === 'creator-notes' && session.withDetail) return;
@@ -674,10 +737,10 @@ function isInActiveCollectSession(tabId, apiType) {
  * @param {number} tabId - 标签页 ID
  * @param {string[]} apiTypes - 该 target 关注的 apiType 列表
  */
-function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
-  const tabData = dataManager.getTabData(tabId);
-  if (!tabData) return;
+async function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
+  const tabData = dataManager.getTabData(tabId) || {};
   let dirty = false;
+  const writes = [];
   const visibleNoteIds = Array.isArray(extra?.visibleNoteIds) && extra.visibleNoteIds.length > 0
     ? extra.visibleNoteIds : null;
   const visibleNoteCards = Array.isArray(extra?.visibleNoteCards) && extra.visibleNoteCards.length > 0
@@ -728,7 +791,7 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
       if (payload.length > 0) {
         // 同步预占额度，避免 addBatch 异步期间被后续 sync 误判为还有 quota
         reserveSessionAdded(tabId, payload.length);
-        midStation.addBatch('note', payload, collectedAs);
+        writes.push(midStation.addBatch('note', payload, collectedAs));
         dirty = true;
       }
     } else if (apiType === 'noteDetailList' && !isCommentsTarget && Array.isArray(tabData.noteDetailList) && tabData.noteDetailList.length > 0) {
@@ -737,7 +800,8 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
       // 其他 target：保留原逻辑——优先 ctx.noteId 精确过滤，否则取最近一条
       let relevant;
       if (collectedAs === 'creator-notes') {
-        relevant = tabData.noteDetailList;
+        const selected = collectSessions.get(tabId)?.collectedNoteIds;
+        relevant = tabData.noteDetailList.filter(n => selected?.has(n.noteId));
       } else if (ctxNoteId) {
         relevant = tabData.noteDetailList.filter(n => n.noteId === ctxNoteId);
       } else {
@@ -745,8 +809,15 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
       }
       if (relevant.length > 0) {
         // note-images / note-text 场景按 target 裁剪字段，让条目"专精"对应内容
-        const projected = relevant.map(n => projectNoteRawByTarget(n, collectedAs));
-        midStation.addBatch('note', projected, collectedAs);
+        const projected = relevant.map(n => collectedAs === 'creator-notes'
+          ? preserveUnavailableDetailFields(projectNoteRawByTarget(n, collectedAs))
+          : projectNoteRawByTarget(n, collectedAs));
+        writes.push(midStation.addBatch('note', projected, collectedAs).then(result => {
+          if (collectedAs === 'creator-notes' && sess?.withDetail) {
+            for (const note of projected) recordCreatorDetail(sess, note);
+          }
+          return result;
+        }));
         dirty = true;
       }
     } else if (apiType === 'userNotes') {
@@ -766,6 +837,24 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
           }
         }
       }
+      if ((collectedAs === 'creator-notes' || collectedAs === 'creator-full') && visibleNoteIds && visibleNoteCards) {
+        const byId = new Map((Array.isArray(notes) ? notes : []).map(n => [n.noteId, n]));
+        const cardsById = new Map(visibleNoteCards.filter(c => c?.source === 'creator-card').map(c => [c.noteId, c]));
+        // 只使用用户点击时页面上的公开卡片摘要；已捕获的接口字段优先。
+        notes = visibleNoteIds.map(noteId => {
+          const card = cardsById.get(noteId);
+          const cached = byId.get(noteId);
+          if (!card) return cached;
+          const summary = {
+            noteId,
+            displayTitle: card.displayTitle || '',
+            likedCount: card.likedCount || '',
+            authorNickname: card.authorNickname || '',
+            source: 'creator-card',
+          };
+          return cached ? { ...summary, ...cached, source: 'creator-notes' } : summary;
+        }).filter(Boolean);
+      }
       if (Array.isArray(notes) && notes.length > 0) {
         const session = collectSessions.get(tabId);
         // visibleNoteIds 白名单：与 page-notes 一致，"采当前页面看见的最新笔记"
@@ -774,6 +863,7 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
           const byId = new Map(notes.map(n => [n.noteId, n]));
           notes = visibleNoteIds.map(id => byId.get(id)).filter(Boolean);
         }
+        notes = notes.filter(n => n.noteId && !session?.collectedNoteIds?.has(n.noteId));
         // 按 targetCount 截断：snapshot 时 dataManager 可能已累积 N 条 user_posted 数据，
         // 直接全量入站会让中转站显示 N 条而不是用户设置的 3 条
         const remaining = computeRemainingQuota(session);
@@ -795,25 +885,27 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
           if (d.noteId) detailMap.set(d.noteId, d);
         });
         // 预占额度，避免后续 sync 再入更多
+        notes.forEach(n => session?.collectedNoteIds?.add(n.noteId));
         reserveSessionAdded(tabId, notes.length);
-        midStation.addBatch('note', notes.map(n => {
+        writes.push(midStation.addBatch('note', notes.map(n => {
           const detail = detailMap.get(n.noteId);
           // mergeRaw 会再做一次浅合并，但这里优先把详情字段 inline 进去，确保入站即完整
-          const detailFields = detail ? {
+          const detailFields = detail ? preserveUnavailableDetailFields({
             desc: detail.desc || '',
             images: Array.isArray(detail.images) ? detail.images : [],
             video: detail.video || '',
             tags: Array.isArray(detail.tags) ? detail.tags : [],
             ipLocation: detail.ipLocation || '',
-          } : {};
+            detailAvailability: detail.detailAvailability,
+          }) : {};
           return {
             ...n,
             ...detailFields,
-            source: 'creator-notes',
-            authorNickname,
+            source: n.source || 'creator-notes',
+            authorNickname: authorNickname || n.authorNickname || '',
             authorId: uid,
           };
-        }), collectedAs);
+        }), collectedAs));
         dirty = true;
       }
     } else if (apiType === 'userProfile') {
@@ -821,7 +913,7 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
       if (profiles.length > 0) {
         const lastProfile = profiles[profiles.length - 1];
         enrichCreatorWithRecentNotes(lastProfile, tabId);
-        midStation.addItem('creator', lastProfile, collectedAs);
+        writes.push(midStation.addItem('creator', lastProfile, collectedAs));
         dirty = true;
       }
     } else if (apiType === 'comments') {
@@ -836,12 +928,13 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
           comments = comments.slice(0, session.targetCount);
         }
         const note = resolveNoteMeta(tabData, noteId);
-        midStation.addItem('note', { ...note, comments }, collectedAs || 'comments');
+        writes.push(midStation.addItem('note', { ...note, comments }, collectedAs || 'comments'));
         dirty = true;
       }
     }
   }
   if (dirty) {
+    await Promise.all(writes);
     broadcastMidStation();
     updateGlobalBadge();
   }
@@ -853,12 +946,11 @@ function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, extra) {
  * @param {number} tabId - 标签页 ID
  * @returns {Promise<number>} 实际入库条数
  */
-async function flushSearchSuggestAsGroup(tabId) {
-  const candidates = pendingSearchSuggest.get(tabId) || [];
+async function flushSearchSuggestAsGroup(tabId, sourceKeyword) {
+  const cached = pendingSearchSuggest.get(tabId);
+  const candidates = cached?.keyword === sourceKeyword ? cached.candidates : [];
   if (candidates.length === 0) return 0;
   const groupId = `g-${Date.now()}`;
-  const ctx = tabPageType.get(tabId)?.context || {};
-  const sourceKeyword = ctx.searchKeyword || '';
   const collectTime = new Date().toISOString();
   // 把候选词归一化为字符串数组并去重
   const keywords = [...new Set(candidates.map(item => {
@@ -875,8 +967,7 @@ async function flushSearchSuggestAsGroup(tabId) {
 }
 
 /**
- * 通过 port + chrome.runtime 广播中转站更新
- * sidepanel 通过 port 收，floatball/inline-buttons 通过 chrome.runtime.onMessage 收
+ * 通过 port 通知 sidepanel，并向各小红书页面的 content scripts 发送更新。
  */
 function broadcastMidStation() {
   for (const [tabId, port] of sidePanelPorts) {
@@ -884,6 +975,19 @@ function broadcastMidStation() {
     catch (e) { sidePanelPorts.delete(tabId); }
   }
   chrome.runtime.sendMessage({ type: 'MID_STATION_UPDATE' }).catch(() => {});
+  chrome.tabs.query({ url: 'https://www.xiaohongshu.com/*' }, (tabs) => {
+    const err = chrome.runtime.lastError;
+    if (err) {
+      console.warn('[XHS Helper] 查询小红书页面失败:', err.message);
+      return;
+    }
+    for (const tab of tabs) {
+      if (tab.id !== undefined) {
+        // 标签页可能在查询后关闭，或尚未注入页面脚本。
+        chrome.tabs.sendMessage(tab.id, { type: 'MID_STATION_UPDATE' }).catch(() => {});
+      }
+    }
+  });
 }
 
 /**
@@ -923,7 +1027,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     notifySidePanels(tabId);
     // 被动拦截到的下拉词永远缓存为候选（用户主动「采下拉词」时再 flush 入中转站）
     if ((msg.apiType === 'searchSuggest' || msg.apiType === 'searchSug') && Array.isArray(msg.data)) {
-      pendingSearchSuggest.set(tabId, msg.data);
+      let keyword = '';
+      try { keyword = new URL(msg.apiUrl, msg.pageUrl || sender.tab?.url || 'https://www.xiaohongshu.com/').searchParams.get('keyword')?.trim() || ''; } catch (e) { /* 无法确认请求关键词时不使用缓存 */ }
+      pendingSearchSuggest.set(tabId, { keyword, candidates: msg.data });
     }
     // 用 userProfile 拦截到的真实昵称回填到 tabPageType.context.creatorNickname
     // —— 让 sidepanel 顶部状态条显示"@昵称"而不是 userId hash
@@ -939,7 +1045,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     // 中转站重构（2026-05-11）：被动浏览不入中转站，只有主动采集会话内才入
     if (isInActiveCollectSession(tabId, msg.apiType)) {
-      syncToMidStation(tabId, msg.apiType, msg.data);
+      const session = collectSessions.get(tabId);
+      const write = syncToMidStation(tabId, msg.apiType, msg.data, msg.apiUrl).catch(e => {
+        if (session?.target === 'creator-notes') session.writeFailed = true;
+        console.warn('[XHS Helper] 同步采集数据失败:', e.message);
+      });
+      if (session?.target === 'creator-notes') {
+        session.pendingWrites.add(write);
+        write.then(() => session.pendingWrites.delete(write));
+      }
     }
     sendResponse({ ok: true });
     return true;
@@ -995,24 +1109,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // 来自 sidepanel/floatball/inline-buttons：查询当前活动 tab 的页面类型
+  // 页面脚本查询自身 tab；sidepanel 没有 sender.tab，查询当前活动 tab。
   // SW 休眠后重启时 tabPageType 缓存会丢，缓存 miss 时主动 detectPageType 重建
   if (msg.type === 'GET_PAGE_TYPE') {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const tab = tabs[0];
+    const respondForTab = (tab) => {
       const tid = tab?.id;
       if (tid === undefined) {
         sendResponse({ tabId: undefined, pageType: PAGE_TYPE.UNSUPPORTED, context: {} });
         return;
       }
       let info = tabPageType.get(tid);
-      if (!info && tab.url) {
-        info = detectPageType(tab.url);
-        tabPageType.set(tid, info);
+      if (tab.url) {
+        const current = detectPageType(tab.url);
+        if (!info || info.type !== current.type
+            || info.context.searchKeyword !== current.context.searchKeyword
+            || info.context.noteId !== current.context.noteId
+            || info.context.userId !== current.context.userId) {
+          refreshPageType(tid, tab.url);
+          info = tabPageType.get(tid);
+        }
       }
       info = info || { type: PAGE_TYPE.UNSUPPORTED, context: {} };
       sendResponse({ tabId: tid, pageType: info.type, context: info.context });
-    });
+    };
+    if (sender.tab?.id !== undefined) {
+      respondForTab(sender.tab);
+    } else {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => respondForTab(tabs[0]));
+    }
     return true;
   }
 
@@ -1022,9 +1146,90 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       const target = msg.target;
       const tid = msg.tabId || tabId;
+      if (tid === undefined) {
+        sendResponse({ ok: false, error: '未找到当前页面，请刷新页面后重试' });
+        return;
+      }
       if (target === 'keyword' && tid !== undefined) {
-        const added = await flushSearchSuggestAsGroup(tid);
+        let input;
+        try {
+          input = await chrome.tabs.sendMessage(tid, { type: 'GET_SEARCH_KEYWORD' });
+        } catch (e) {
+          sendResponse({ ok: false, error: '无法读取搜索框，请刷新页面后重试' });
+          return;
+        }
+        const keyword = typeof input?.keyword === 'string' ? input.keyword.trim() : '';
+        if (!keyword) {
+          sendResponse({ ok: false, error: '请先在搜索框输入关键词' });
+          return;
+        }
+        if (msg.options?.searchKeyword && msg.options.searchKeyword !== keyword) {
+          sendResponse({ ok: false, error: '搜索词已改变，请重新采集下拉词' });
+          return;
+        }
+        const cached = pendingSearchSuggest.get(tid);
+        if (!cached) {
+          sendResponse({ ok: false, error: '尚未捕获搜索下拉响应，请展开搜索下拉后重试' });
+          return;
+        }
+        if (!cached.keyword) {
+          sendResponse({ ok: false, error: '无法确认搜索下拉响应对应的关键词，请重新输入后重试' });
+          return;
+        }
+        if (cached.keyword !== keyword) {
+          sendResponse({ ok: false, error: '当前搜索词的下拉候选尚未加载，请展开搜索下拉后重试' });
+          return;
+        }
+        if (!cached.candidates.length) {
+          sendResponse({ ok: false, error: '当前搜索词没有可采集的下拉候选，请重新输入后重试' });
+          return;
+        }
+        const added = await flushSearchSuggestAsGroup(tid, keyword);
         sendResponse({ ok: true, added });
+        return;
+      }
+      if (target === 'search-creators') {
+        // 仅接受当前搜索页上用户主动选择的可见卡片摘要；不保存链接参数。
+        if (!sender.tab?.url || detectPageType(sender.tab.url).type !== PAGE_TYPE.SEARCH) {
+          sendResponse({ ok: false, error: '请在小红书搜索用户页采集' });
+          return;
+        }
+        const candidates = Array.isArray(msg.options?.creators) ? msg.options.creators : [];
+        const count = parseInt(msg.options?.count, 10);
+        const unique = new Map();
+        for (const candidate of candidates) {
+          if (!candidate || !/^[a-z0-9]{16,32}$/i.test(candidate.userId || '') || unique.has(candidate.userId)) continue;
+          const item = { userId: candidate.userId, source: 'search-user-card' };
+          for (const key of ['nickname', 'redId', 'fansCount', 'noteCount']) {
+            if (typeof candidate[key] === 'string' && candidate[key].trim()) item[key] = candidate[key].trim().slice(0, 200);
+          }
+          unique.set(item.userId, item);
+        }
+        let creators = [...unique.values()];
+        creators = creators.slice(0, Number.isFinite(count) && count > 0 ? count : 20);
+        if (!creators.length) {
+          sendResponse({ ok: false, error: '当前没有可采集的用户，请切换到用户分类并等待结果加载' });
+          return;
+        }
+        const session = { target, apiTypes: new Set(), expiresAt: Date.now() + COLLECT_SESSION_TIMEOUT_MS };
+        collectSessions.set(tid, session);
+        try {
+          const result = await midStation.addBatch('creator', creators, 'search-creators');
+          broadcastMidStation();
+          updateGlobalBadge();
+          sendResponse({ ok: true, processed: creators.length, added: result.addedCount });
+        } finally {
+          if (collectSessions.get(tid) === session) endCollectSession(tid);
+        }
+        return;
+      }
+      if (!TARGET_TO_API_TYPES[target]) {
+        sendResponse({ ok: false, error: '不支持的采集类型' });
+        return;
+      }
+      if (target === 'page-notes' && (!Array.isArray(msg.options?.visibleNoteIds) || msg.options.visibleNoteIds.length === 0)) {
+        // 筛选切换或页面尚未完成渲染时不可回退到历史缓存，否则可能采到上一组结果。
+        sendResponse({ ok: false, error: '当前没有可采集的笔记，请等待结果加载或切换到笔记分类' });
         return;
       }
       let alreadyReached = false;
@@ -1040,19 +1245,52 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // withDetail：creator-notes 走详情阶段（逐个打开笔记拿正文）；session 内记录用于 maybeStopOnTargetReached 决策
         const withDetail = !!msg.options?.withDetail;
         const result = await startCollectSession(tid, target, targetCount, { sortBy, visibleNoteIds, visibleNoteCards, withDetail });
+        if (result.error) {
+          sendResponse({ ok: false, error: result.error });
+          return;
+        }
         alreadyReached = result.alreadyReached;
         // 仅在启动了真正的会话时才给 content 发 ACTIVE_COLLECT
         // （已达标时跳过，避免 content 端 task 启动后又被 race 来的 STOP_COLLECT 误停，
         //  也避免 sidepanel 按钮卡在"采集中"无法恢复）
         if (result.started) {
-          chrome.tabs.sendMessage(tid, {
-            type: 'ACTIVE_COLLECT',
-            target,
-            options: msg.options || {},
-          }).catch(() => {});
+          const session = collectSessions.get(tid);
+          try {
+            await chrome.tabs.sendMessage(tid, {
+              type: 'ACTIVE_COLLECT',
+              target,
+              options: msg.options || {},
+            });
+          } catch (e) {
+            // 不清理已经接管的后续任务。
+            if (collectSessions.get(tid) === session) endCollectSession(tid);
+            sendResponse({ ok: false, error: '页面采集脚本不可用，请刷新小红书页面后重试' });
+            return;
+          }
         }
       }
       sendResponse({ ok: true, alreadyReached });
+    })().catch(e => {
+      console.warn('[XHS Helper] 启动采集失败:', e.message);
+      sendResponse({ ok: false, error: '启动采集失败，请稍后重试' });
+    });
+    return true;
+  }
+
+  // 详情阶段以本次会话实际入库的笔记为目标，而不是可能被虚拟化的 DOM 快照。
+  if (msg.type === 'GET_CREATOR_COLLECTED_NOTE_IDS') {
+    (async () => {
+      const session = collectSessions.get(tabId);
+      if (!session || session.target !== 'creator-notes' || !session.withDetail) {
+        sendResponse({ ok: false, error: '博主采集会话已结束，请重试' });
+        return;
+      }
+      while (session.pendingWrites.size) await Promise.all([...session.pendingWrites]);
+      if (collectSessions.get(tabId) !== session) {
+        sendResponse({ ok: false, error: '博主采集会话已结束，请重试' });
+        return;
+      }
+      sendResponse({ ok: true, noteIds: [...session.collectedNoteIds] });
     })();
     return true;
   }
@@ -1061,6 +1299,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'STOP_COLLECT') {
     const tid = msg.tabId || tabId;
     if (tid !== undefined) {
+      // 立即终止入库，不能依赖页面脚本稍后回复终态（页面可能已关闭或扩展已重载）。
+      endCollectSession(tid);
       chrome.tabs.sendMessage(tid, { type: 'STOP_COLLECT' }).catch(() => {});
     }
     sendResponse({ ok: true });
@@ -1069,19 +1309,50 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   // 来自 active-collector.js：采集进度回报，转发给所有 sidepanel port
   if (msg.type === 'COLLECT_PROGRESS') {
+    (async () => {
     const fromTabId = sender.tab?.id;
-    // 终态 → 结束会话
-    if (fromTabId !== undefined && (msg.stage === 'done' || msg.stage === 'stopped' || msg.stage === 'error')) {
-      endCollectSession(fromTabId);
+    const session = collectSessions.get(fromTabId);
+    let progress = msg;
+    if (session?.target === 'creator-notes' && msg.target === session.target && msg.stage === 'done') {
+      while (session.pendingWrites.size) await Promise.all([...session.pendingWrites]);
+      if (collectSessions.get(fromTabId) !== session) {
+        sendResponse({ ok: true });
+        return;
+      }
+      if (session.writeFailed) {
+        progress = { ...msg, stage: 'error', message: '部分笔记写入失败，请重试采集' };
+      } else if (session.withDetail) {
+        const missing = [...session.collectedNoteIds].filter(id => !session.detailReceivedIds.has(id)).length;
+        const uncertain = [...session.collectedNoteIds].filter(id => session.detailReceivedIds.has(id) && !session.detailCompleteIds.has(id)).length;
+        if (missing || uncertain) {
+          const reasons = [];
+          if (missing) reasons.push(`${missing} 篇笔记的详情未采集到`);
+          if (uncertain) reasons.push(`${uncertain} 篇正文或图片字段无法确认`);
+          progress = { ...msg, stage: 'error', message: `有 ${reasons.join('，')}，请重试` };
+        }
+      }
+    }
+    if (session && session.target === 'creator-notes' && msg.target === session.target
+        && msg.stage === 'done' && !session.sessionAddedCount) {
+      progress = { ...msg, stage: 'error', message: '未捕获到博主笔记，请确认主页有公开笔记并刷新后重试' };
+    }
+    if (session && session.target === msg.target) {
+      if (Date.now() > session.expiresAt || ['done', 'stopped', 'error'].includes(progress.stage)) {
+        endCollectSession(fromTabId);
+      } else if (['start', 'scroll', 'detail-start', 'detail-progress', 'detail-skip'].includes(msg.stage)) {
+        // 进度只为当前未过期任务续期，不复活已停止或超时的采集。
+        session.expiresAt = Date.now() + COLLECT_SESSION_TIMEOUT_MS;
+      }
     }
     for (const [tid, port] of sidePanelPorts) {
       try {
-        port.postMessage({ ...msg, _fromTabId: fromTabId });
+        port.postMessage({ ...progress, _fromTabId: fromTabId });
       } catch (e) {
         sidePanelPorts.delete(tid);
       }
     }
     sendResponse({ ok: true });
+    })();
     return true;
   }
 

@@ -1537,7 +1537,7 @@
     if (msg.stage === 'error' && msg.message && fromTabId === state.currentPage.tabId) {
       showBanner('error', `采集错误：${msg.message}`);
     } else if (fromTabId === state.currentPage.tabId && msg.target === 'creator-notes' && msg.stage === 'done') {
-      showBanner('success', '博主笔记采集完成');
+      showBanner(msg.partial ? 'info' : 'success', msg.message || '博主笔记采集完成');
     } else if (fromTabId === state.currentPage.tabId && msg.stage === 'stopped') {
       showBanner('info', '采集已停止');
     }

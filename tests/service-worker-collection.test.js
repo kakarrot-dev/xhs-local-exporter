@@ -129,17 +129,26 @@ test('creator completion waits for the detail write and respects a simultaneous 
 test('detail stage can obtain all notes admitted during pagination', async () => {
   const first = '1111111111111111';
   const later = '2222222222222222';
-  const worker = createWorker(async () => {}, undefined, {
+  const url = 'https://www.xiaohongshu.com/user/profile/creator1';
+  const sender = { tab: { id: 1, url } };
+  let creatorSessionId;
+  const worker = createWorker(async (_tabId, message) => {
+    if (message.type === 'ACTIVE_COLLECT') creatorSessionId = message.options.creatorSessionId;
+  }, undefined, {
     immediateTimers: true,
     tabData: { userNotesByUser: { creator1: [{ noteId: first }] }, userProfiles: [], noteDetailList: [] },
     midStation: { addBatch: async () => ({ addedCount: 1 }) },
   });
-  worker.cachePage(1, 'https://www.xiaohongshu.com/user/profile/creator1');
+  worker.cachePage(1, url);
   await worker.send({ type: 'ACTIVE_COLLECT', tabId: 1, target: 'creator-notes', options: { count: 2, withDetail: true, visibleNoteIds: [first] } });
   await worker.send({ type: 'XHS_DATA', apiType: 'userNotes', apiUrl: '/api/sns/web/v1/user_posted?user_id=creator1', data: [{ noteId: later }] }, { tab: { id: 1 } });
-  const result = await worker.send({ type: 'GET_CREATOR_COLLECTED_NOTE_IDS' }, { tab: { id: 1 } });
+  const result = await worker.send({ type: 'SYNC_CREATOR_NOTE_CARDS', creatorSessionId, finishList: true }, sender);
   assert.equal(result.ok, true);
   assert.deepEqual(Array.from(result.noteIds), [first, later]);
+  await worker.send({ type: 'XHS_DATA', apiType: 'userNotes', apiUrl: '/api/sns/web/v1/user_posted?user_id=creator1',
+    data: [{ noteId: '3333333333333333' }] }, sender);
+  const after = await worker.send({ type: 'SYNC_CREATOR_NOTE_CARDS', creatorSessionId }, sender);
+  assert.deepEqual(Array.from(after.noteIds), [first, later]);
 });
 
 test('creator startup preserves visible card order even if an API response arrives first', async () => {
@@ -331,6 +340,82 @@ test('creator collection counts admitted notes and admits later pages for the sa
   await worker.send({ type: 'XHS_DATA', apiType: 'userNotes', data: [first, second], apiUrl: 'https://www.xiaohongshu.com/api/sns/web/v1/user_posted?user_id=creator1' }, { tab: { id: 1 } });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(written.map(item => item.noteId), [first.noteId, second.noteId]);
+});
+
+test('duplicate creator notes in a pagination response do not consume the remaining quota', async () => {
+  const notes = Array.from({ length: 50 }, (_, i) => ({ noteId: String(i + 1).padStart(16, '0') }));
+  const saved = new Set();
+  const worker = createWorker(async () => {}, undefined, {
+    immediateTimers: true,
+    tabData: { userNotesByUser: { creator1: notes.slice(0, 48) } },
+    midStation: { addBatch: async (_type, items) => { for (const item of items) saved.add(item.noteId); } },
+  });
+  const sender = { tab: { id: 1 } };
+  worker.cachePage(1, 'https://www.xiaohongshu.com/user/profile/creator1');
+  await worker.send({ type: 'ACTIVE_COLLECT', target: 'creator-notes', options: { count: 50 } }, sender);
+  await worker.send({
+    type: 'XHS_DATA', apiType: 'userNotes', apiUrl: '/api/sns/web/v1/user_posted?user_id=creator1',
+    data: [notes[48], notes[48], notes[49]],
+  }, sender);
+  await worker.send({ type: 'COLLECT_PROGRESS', stage: 'done', target: 'creator-notes' }, sender);
+  assert.equal(saved.size, 50);
+});
+
+test('creator notes revealed by scrolling enter the session without a new API response', async () => {
+  const url = 'https://www.xiaohongshu.com/user/profile/creator1';
+  const notes = Array.from({ length: 46 }, (_, i) => ({ noteId: String(i + 1).padStart(24, '0') }));
+  const initial = notes.slice(0, 30);
+  const saved = new Map();
+  const sent = [];
+  const worker = createWorker(async (_tabId, message) => sent.push(message), undefined, {
+    immediateTimers: true,
+    tabData: { userNotesByUser: { creator1: notes.slice(0, 32) } },
+    midStation: { addBatch: async (_type, items) => {
+      for (const item of items) saved.set(item.noteId, { ...saved.get(item.noteId), ...item });
+    } },
+  });
+  const sender = { tab: { id: 1, url } };
+  worker.cachePage(1, url);
+  await worker.send({
+    type: 'ACTIVE_COLLECT', target: 'creator-notes', options: { count: 50, visibleNoteIds: initial.map(n => n.noteId) },
+  }, sender);
+  assert.equal(saved.size, 30);
+  const { creatorSessionId } = sent.find(message => message.type === 'ACTIVE_COLLECT').options;
+  const revealed = notes.slice(25).map(note => ({
+    ...note, source: 'creator-card', displayTitle: '后来渲染的卡片', url: 'https://example.test/?token=private',
+  }));
+  const sync = { type: 'SYNC_CREATOR_NOTE_CARDS', creatorSessionId, cards: revealed };
+  const wrongPage = { tab: { id: 1, url: 'https://www.xiaohongshu.com/user/profile/creator2' } };
+  assert.equal((await worker.send(sync, wrongPage)).ok, false);
+  assert.equal(saved.size, 30);
+  const result = await worker.send(sync, sender);
+  assert.equal(saved.size, 46);
+  assert.equal(result.noteIds.length, 46);
+  assert.equal(saved.get(notes[30].noteId).source, 'creator-notes');
+  assert.equal(saved.get(notes[45].noteId).source, 'creator-card');
+  assert.equal(Object.hasOwn(saved.get(notes[45].noteId), 'url'), false);
+  await worker.send({
+    type: 'XHS_DATA', apiType: 'userNotes', apiUrl: '/api/sns/web/v1/user_posted?user_id=creator1',
+    data: [{ noteId: notes[45].noteId, cover: 'cover.jpg' }],
+  }, sender);
+  await worker.send({ type: 'COLLECT_PROGRESS', target: 'creator-notes', stage: 'done', creatorSessionId }, sender);
+  assert.equal(saved.get(notes[45].noteId).cover, 'cover.jpg');
+  assert.match(worker.progress.at(-1).message, /46\s*\/\s*50/);
+});
+
+test('creator completion reports the actual count when the page supplies fewer notes', async () => {
+  const worker = createWorker(async () => {}, undefined, {
+    immediateTimers: true,
+    tabData: { userNotesByUser: { creator1: [{ noteId: '1111111111111111' }] } },
+    midStation: { addBatch: async () => {} },
+  });
+  const sender = { tab: { id: 1 } };
+  worker.cachePage(1, 'https://www.xiaohongshu.com/user/profile/creator1');
+  await worker.send({ type: 'ACTIVE_COLLECT', target: 'creator-notes', options: { count: 50 } }, sender);
+  await worker.send({ type: 'COLLECT_PROGRESS', stage: 'done', target: 'creator-notes', reason: 'list-stalled' }, sender);
+  const progress = worker.progress.at(-1);
+  assert.equal(progress.partial, true);
+  assert.match(progress.message, /1\s*\/\s*50/);
 });
 
 test('creator responses arriving during startup cannot make the snapshot exceed the limit', async () => {

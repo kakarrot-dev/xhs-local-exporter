@@ -17,10 +17,10 @@ function runCollector(document, options, afterInit = () => {}) {
     setTimeout(callback) { callback(); },
     chrome: { runtime: { onMessage: { addListener(fn) { listener = fn; } }, sendMessage(message, callback) {
       messages.push(message);
-      const anchors = message.type === 'GET_CREATOR_COLLECTED_NOTE_IDS' && !options.sessionNoteIds
+      const anchors = message.type === 'SYNC_CREATOR_NOTE_CARDS' && !options.sessionNoteIds
         ? document.querySelectorAll('a[href*="/explore/"], a[href*="/search_result/"], a[href*="/user/profile/"]') : [];
       const ids = Array.from(anchors).filter(a => a.getClientRects?.().length).map(a => a.getAttribute('href').split('/').pop());
-      callback(message.type === 'GET_CREATOR_COLLECTED_NOTE_IDS' ? { ok: true, noteIds: options.sessionNoteIds || [...new Set(ids)] } : undefined);
+      callback(message.type === 'SYNC_CREATOR_NOTE_CARDS' ? { ok: true, noteIds: options.sessionNoteIds || [...new Set(ids)] } : undefined);
     } } },
   };
   vm.runInNewContext(source, context);
@@ -178,6 +178,29 @@ test('creator collection does not declare the end while scrolling through a tall
   assert.equal(messages.at(-1).stage, 'done');
 });
 
+test('creator collection reaches 50 when pagination needs more than 16 scrolls', async () => {
+  const ids = Array.from({ length: 50 }, (_, i) => String(i + 1).padStart(16, '0'));
+  const accepted = ids.slice(0, 20);
+  let height = 800 + 17 * 700;
+  const document = {
+    querySelector() { return null; }, querySelectorAll() { return []; },
+    documentElement: { get scrollHeight() { return height; } }, body: {},
+  };
+  const messages = await runCollector(document, { count: 50, sessionNoteIds: accepted }, window => {
+    window.scrollY = 0;
+    window.scrollBy = ({ top }) => {
+      window.scrollY = Math.min(height - window.innerHeight, window.scrollY + top);
+      if (accepted.length === 20 && window.scrollY === height - window.innerHeight) {
+        accepted.push(...ids.slice(20));
+        height += 2000;
+      }
+    };
+  });
+  assert.equal(accepted.length, 50);
+  assert.equal(messages.at(-1).stage, 'done');
+  assert.equal(messages.at(-1).scrolled, 17);
+});
+
 test('creator detail collection waits for the profile route to return after closing', async () => {
   const clicked = [];
   let context;
@@ -207,13 +230,19 @@ test('creator detail collection waits for the profile route to return after clos
 });
 
 test('risk-control failure during the detail phase is not followed by stopped', async () => {
-  const anchor = { getAttribute() { return '/explore/1234567890123456'; }, getClientRects() { return [{}]; }, click() {} };
+  const body = { textContent: '' };
+  const anchor = {
+    getAttribute() { return '/explore/1234567890123456'; },
+    getClientRects() { return [{}]; },
+    click() { body.textContent = '可疑访问'; },
+  };
   const document = {
     querySelector(selector) { return selector.startsWith('a[href*="/explore/') ? anchor : null; },
     querySelectorAll(selector) { return selector.includes('a[href*="/explore/"]') ? [anchor] : []; },
-    documentElement: {}, body: { textContent: '可疑访问' },
+    documentElement: {}, body,
   };
   const messages = await runCollector(document, { count: 1, withDetail: true });
+  assert.ok(messages.some(m => m.stage === 'detail-progress'));
   assert.deepEqual(messages.filter(m => ['done', 'stopped', 'error'].includes(m.stage)).map(m => m.stage), ['error']);
 });
 

@@ -59,6 +59,7 @@ const TARGET_TO_API_TYPES = {
  * @type {Map<number, {type: string, context: Object}>}
  */
 const tabPageType = new Map();
+let creatorSessionSequence = 0;
 
 /**
  * 每个 tab 最新拦截到的"搜索下拉词候选"
@@ -290,6 +291,46 @@ function recordCreatorDetail(session, note) {
   }
 }
 
+function uncollectedCreatorNotes(notes, session) {
+  const seen = new Set(session?.collectedNoteIds);
+  return notes.filter(note => {
+    if (!note.noteId || seen.has(note.noteId)) return false;
+    seen.add(note.noteId);
+    return true;
+  });
+}
+
+function creatorCardSummary(card) {
+  if (card?.source !== 'creator-card' || !/^[a-z0-9]{16,32}$/i.test(card.noteId || '')) return null;
+  const summary = { noteId: card.noteId, source: 'creator-card' };
+  for (const key of ['displayTitle', 'likedCount', 'authorNickname']) {
+    if (typeof card[key] === 'string' && card[key].trim()) summary[key] = card[key].trim();
+  }
+  return summary;
+}
+
+function reserveCreatorNotes(tabId, session, notes) {
+  const unique = uncollectedCreatorNotes(notes, session);
+  const remaining = computeRemainingQuota(session);
+  const selected = remaining === null ? unique : unique.slice(0, remaining);
+  for (const note of selected) {
+    session?.collectedNoteIds.add(note.noteId);
+    if (note.source === 'creator-card') session?.creatorCardNoteIds.add(note.noteId);
+  }
+  reserveSessionAdded(tabId, selected.length);
+  return selected;
+}
+
+function isCreatorProfileTab(tab, userId) {
+  try {
+    const url = new URL(tab?.url);
+    return !!userId && url.origin === 'https://www.xiaohongshu.com'
+      && url.pathname.replace(/\/$/, '') === `/user/profile/${userId}`;
+  } catch (e) {
+    return false;
+  }
+}
+
 async function syncToMidStation(tabId, apiType, data, apiUrl) {
   if (!data) return;
   const session = collectSessions.get(tabId);
@@ -376,16 +417,19 @@ async function syncToMidStation(tabId, apiType, data, apiUrl) {
           const allow = new Set(session.visibleNoteIds);
           toAdd = toAdd.filter(n => allow.has(n.noteId));
         }
-        toAdd = toAdd.filter(n => n.noteId && !session?.collectedNoteIds?.has(n.noteId));
-        // 按剩余 quota 截断：避免 user_posted 多次返回累积超过 targetCount
-        const remaining = computeRemainingQuota(session);
-        if (remaining !== null) {
-          toAdd = toAdd.slice(0, remaining);
+        // 已从卡片入库的笔记可补全接口字段，不再占用名额。
+        const upgrades = [];
+        for (const note of toAdd) {
+          if (!session?.creatorCardNoteIds.delete(note.noteId)) continue;
+          const patch = Object.fromEntries(Object.entries(note).filter(([, value]) => value !== '' && value != null));
+          upgrades.push({ ...patch, source: 'creator-notes' });
         }
-        if (toAdd.length > 0) {
-          toAdd.forEach(n => session?.collectedNoteIds?.add(n.noteId));
-          reserveSessionAdded(tabId, toAdd.length);
-          await midStation.addBatch('note', toAdd.map(n => ({ ...n, source: 'creator-notes' })), collectedAs);
+        const added = session?.creatorListClosed ? [] : reserveCreatorNotes(tabId, session, toAdd);
+        if (added.length || upgrades.length) {
+          await midStation.addBatch('note', [
+            ...added.map(note => ({ ...note, source: 'creator-notes' })),
+            ...upgrades,
+          ], collectedAs);
         }
       }
       break;
@@ -480,9 +524,12 @@ async function startCollectSession(tabId, target, targetCount, extra) {
     visibleNoteCards: Array.isArray(extra?.visibleNoteCards) ? extra.visibleNoteCards : null,
     // 本次会话已写入中转站的「新条目数」，用于按 targetCount 截断笔记入站
     sessionAddedCount: 0,
-    // creator-notes 详情阶段标记：列表达 count 后不主动 STOP_COLLECT，让 content 继续进详情阶段
+    // 博主笔记可在列表结束后继续逐篇采集详情。
     withDetail: !!extra?.withDetail,
     creatorUserId: tabPageType.get(tabId)?.context?.userId || null,
+    creatorSessionId: target === 'creator-notes' ? ++creatorSessionSequence : undefined,
+    creatorListClosed: false,
+    creatorCardNoteIds: new Set(),
     collectedNoteIds: new Set(),
     detailReceivedIds: new Set(),
     detailCompleteIds: new Set(),
@@ -509,12 +556,18 @@ async function startCollectSession(tabId, target, targetCount, extra) {
     visibleNoteIds: Array.isArray(extra?.visibleNoteIds) ? extra.visibleNoteIds : null,
     visibleNoteCards: Array.isArray(extra?.visibleNoteCards) ? extra.visibleNoteCards : null,
   });
+  if (target === 'creator-notes' && collectSessions.get(tabId) !== startingSession) {
+    return { started: false, alreadyReached: false, error: '采集已停止' };
+  }
   startingSession.initializing = false;
   for (const response of startingSession.deferredUserNotes) {
     if (collectSessions.get(tabId) !== startingSession) break;
     await syncToMidStation(tabId, 'userNotes', response.data, response.apiUrl);
   }
   startingSession.deferredUserNotes.length = 0;
+  if (target === 'creator-notes' && collectSessions.get(tabId) !== startingSession) {
+    return { started: false, alreadyReached: false, error: '采集已停止' };
+  }
   // 启动时如果已达目标，避免给 content 发 ACTIVE_COLLECT 后再 race STOP_COLLECT，
   // 直接结束会话 + 主动通知 sidepanel '完成'，避免按钮卡在"采集中"
   // page-notes 场景：snapshot 同步预占额度后 reserveSessionAdded 可能已主动 endCollectSession，
@@ -532,7 +585,9 @@ async function startCollectSession(tabId, target, targetCount, extra) {
     const collected = getCollectedCountForSession(tabId, session);
     if (collected >= session.targetCount) {
       endCollectSession(tabId);
-      broadcastCollectProgress(tabId, { target, stage: 'done', scrolled: 0 });
+      const progress = { target, stage: 'done', scrolled: 0 };
+      if (target === 'creator-notes') progress.message = `博主笔记采集完成，已采集 ${collected} 篇`;
+      broadcastCollectProgress(tabId, progress);
       return { started: false, alreadyReached: true };
     }
   }
@@ -703,9 +758,8 @@ function maybeStopOnTargetReached(tabId) {
   const session = collectSessions.get(tabId);
   if (!session || !session.targetCount) return;
   if (session.initializing) return;
-  // creator-notes withDetail 模式：列表达 count 后不主动停止 —— 否则 task.stopped=true
-  // 会让 active-collector 跳过详情阶段（runDetailPhase），用户拿不到正文
-  if (session.target === 'creator-notes' && session.withDetail) return;
+  // 博主采集由页面脚本确认已入库数量，再结束任务或转入详情。
+  if (session.target === 'creator-notes') return;
   const collected = getCollectedCountForSession(tabId, session);
   if (collected >= session.targetCount) {
     // 通知 content 停止当前任务；active-collector 会在下一轮循环退出并广播 'stopped'
@@ -845,13 +899,8 @@ async function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, ex
           const card = cardsById.get(noteId);
           const cached = byId.get(noteId);
           if (!card) return cached;
-          const summary = {
-            noteId,
-            displayTitle: card.displayTitle || '',
-            likedCount: card.likedCount || '',
-            authorNickname: card.authorNickname || '',
-            source: 'creator-card',
-          };
+          const summary = creatorCardSummary(card);
+          if (!summary) return cached;
           return cached ? { ...summary, ...cached, source: 'creator-notes' } : summary;
         }).filter(Boolean);
       }
@@ -863,13 +912,7 @@ async function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, ex
           const byId = new Map(notes.map(n => [n.noteId, n]));
           notes = visibleNoteIds.map(id => byId.get(id)).filter(Boolean);
         }
-        notes = notes.filter(n => n.noteId && !session?.collectedNoteIds?.has(n.noteId));
-        // 按 targetCount 截断：snapshot 时 dataManager 可能已累积 N 条 user_posted 数据，
-        // 直接全量入站会让中转站显示 N 条而不是用户设置的 3 条
-        const remaining = computeRemainingQuota(session);
-        if (remaining !== null) {
-          notes = notes.slice(0, remaining);
-        }
+        notes = reserveCreatorNotes(tabId, session, notes);
         if (notes.length === 0) {
           continue;
         }
@@ -884,9 +927,6 @@ async function snapshotExistingDataToMidStation(tabId, apiTypes, collectedAs, ex
         (tabData.noteDetailList || []).forEach(d => {
           if (d.noteId) detailMap.set(d.noteId, d);
         });
-        // 预占额度，避免后续 sync 再入更多
-        notes.forEach(n => session?.collectedNoteIds?.add(n.noteId));
-        reserveSessionAdded(tabId, notes.length);
         writes.push(midStation.addBatch('note', notes.map(n => {
           const detail = detailMap.get(n.noteId);
           // mergeRaw 会再做一次浅合并，但这里优先把详情字段 inline 进去，确保入站即完整
@@ -1242,7 +1282,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const sortBy = msg.options?.sortBy || null;
         const visibleNoteIds = Array.isArray(msg.options?.visibleNoteIds) ? msg.options.visibleNoteIds : null;
         const visibleNoteCards = Array.isArray(msg.options?.visibleNoteCards) ? msg.options.visibleNoteCards : null;
-        // withDetail：creator-notes 走详情阶段（逐个打开笔记拿正文）；session 内记录用于 maybeStopOnTargetReached 决策
+        // withDetail：creator-notes 走详情阶段（逐个打开笔记拿正文）。
         const withDetail = !!msg.options?.withDetail;
         const result = await startCollectSession(tid, target, targetCount, { sortBy, visibleNoteIds, visibleNoteCards, withDetail });
         if (result.error) {
@@ -1259,7 +1299,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             await chrome.tabs.sendMessage(tid, {
               type: 'ACTIVE_COLLECT',
               target,
-              options: msg.options || {},
+              options: { ...msg.options, creatorSessionId: session?.creatorSessionId },
             });
           } catch (e) {
             // 不清理已经接管的后续任务。
@@ -1277,17 +1317,47 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // 详情阶段以本次会话实际入库的笔记为目标，而不是可能被虚拟化的 DOM 快照。
-  if (msg.type === 'GET_CREATOR_COLLECTED_NOTE_IDS') {
+  // 长列表只渲染当前位置附近的卡片，页面滚动时补收同一博主的新卡片。
+  if (msg.type === 'SYNC_CREATOR_NOTE_CARDS') {
     (async () => {
       const session = collectSessions.get(tabId);
-      if (!session || session.target !== 'creator-notes' || !session.withDetail) {
+      if (session?.target !== 'creator-notes' || session.initializing
+          || session.creatorSessionId !== msg.creatorSessionId
+          || !isInActiveCollectSession(tabId, 'userNotes')
+          || !isCreatorProfileTab(sender.tab, session.creatorUserId)) {
         sendResponse({ ok: false, error: '博主采集会话已结束，请重试' });
         return;
+      }
+      if (!session.creatorListClosed && !session.writeFailed) {
+        const cached = dataManager.getTabData(tabId)?.userNotesByUser?.[session.creatorUserId] || [];
+        const byId = new Map(cached.map(note => [note.noteId, note]));
+        const cards = Array.isArray(msg.cards) ? msg.cards : [];
+        const notes = cards.map(creatorCardSummary).filter(Boolean).map(card => {
+          const note = byId.get(card.noteId);
+          return note ? { ...card, ...note, source: 'creator-notes' } : card;
+        });
+        const admitted = reserveCreatorNotes(tabId, session, notes);
+        if (msg.finishList) session.creatorListClosed = true;
+        if (admitted.length) {
+          const write = midStation.addBatch('note', admitted, session.target).catch(e => {
+            session.writeFailed = true;
+            console.warn('[XHS Helper] 写入博主卡片失败:', e.message);
+          });
+          session.pendingWrites.add(write);
+          write.then(() => {
+            session.pendingWrites.delete(write);
+            broadcastMidStation();
+            updateGlobalBadge();
+          });
+        }
       }
       while (session.pendingWrites.size) await Promise.all([...session.pendingWrites]);
       if (collectSessions.get(tabId) !== session) {
         sendResponse({ ok: false, error: '博主采集会话已结束，请重试' });
+        return;
+      }
+      if (session.writeFailed) {
+        sendResponse({ ok: false, error: '部分笔记写入失败，请重试采集' });
         return;
       }
       sendResponse({ ok: true, noteIds: [...session.collectedNoteIds] });
@@ -1312,6 +1382,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
     const fromTabId = sender.tab?.id;
     const session = collectSessions.get(fromTabId);
+    if (session && msg.creatorSessionId !== undefined && session.creatorSessionId !== msg.creatorSessionId) {
+      sendResponse({ ok: true });
+      return;
+    }
     let progress = msg;
     if (session?.target === 'creator-notes' && msg.target === session.target && msg.stage === 'done') {
       while (session.pendingWrites.size) await Promise.all([...session.pendingWrites]);
@@ -1331,10 +1405,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           progress = { ...msg, stage: 'error', message: `有 ${reasons.join('，')}，请重试` };
         }
       }
-    }
-    if (session && session.target === 'creator-notes' && msg.target === session.target
-        && msg.stage === 'done' && !session.sessionAddedCount) {
-      progress = { ...msg, stage: 'error', message: '未捕获到博主笔记，请确认主页有公开笔记并刷新后重试' };
+      if (progress.stage === 'done') {
+        const collected = session.collectedNoteIds.size;
+        const targetCount = session.targetCount;
+        const timedOut = msg.reason === 'list-timeout';
+        if (!collected) {
+          progress = { ...msg, stage: 'error', message: '未捕获到博主笔记，请确认主页有公开笔记并刷新后重试' };
+        } else if (targetCount && collected < targetCount) {
+          const reason = timedOut ? '列表滚动已超时' : '未捕获到更多笔记';
+          progress = { ...msg, partial: true, message: `已采集 ${collected} / ${targetCount} 篇，${reason}` };
+        } else {
+          progress = { ...msg, message: `博主笔记采集完成，已采集 ${collected} 篇` };
+        }
+      }
     }
     if (session && session.target === msg.target) {
       if (Date.now() > session.expiresAt || ['done', 'stopped', 'error'].includes(progress.stage)) {

@@ -95,7 +95,7 @@ After updating the code, reload the extension from `chrome://extensions/` and re
 1. Sign in and open `https://www.xiaohongshu.com/`.
 2. Navigate to a supported page.
 3. Select the content you want from an inline button, the floating control, or the side panel.
-4. Follow progress in the side panel and use “停止采集” to stop a task if needed. Review staged items when it finishes.
+4. Follow progress in the side panel and use “停止采集” to stop a task if needed. Review staged items when it finishes. Creator collection counts distinct notes saved and reports the actual total if the profile provides fewer than requested.
 5. Select the items to keep and export them in the required format.
 
 > [!WARNING]
@@ -222,7 +222,7 @@ Keep pull requests focused. Do not include unrelated refactoring. A new collecti
 - Automated scrolling may trigger rate limits. Use smaller collection limits and work in batches.
 - Media URLs may expire, so batch exports cannot guarantee long-term access.
 - The extension does not bypass sign-in, CAPTCHAs, permissions, or regional restrictions.
-- Regression tests cover initial SSR extraction and parts of collection message handling. The repository has no CI, release scripts, or Chrome Web Store package.
+- Regression tests cover initial SSR extraction, creator note pagination and deduplication, and collection progress and message handling. The repository has no CI, release scripts, or Chrome Web Store package.
 
 ## Responsible use
 

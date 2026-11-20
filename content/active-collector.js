@@ -9,7 +9,7 @@
  * 设计原则：
  *   - 只触发滚动让 XHS 自己加载，不直接 fetch API（避免风控）
  *   - 间隔按 G4 三档（1-20/3s 固定 · 21-50/5-8s 区间随机 · 50+/15-30s 区间随机）
- *   - G5：不设滚动次数硬上限，由 count 估算 + 自然到底（STILLNESS_LIMIT）+ 用户手动停止三者决定终止
+ *   - 博主列表按实际入库数量、页底停滞、超时或手动停止结束
  *   - 同时仅允许一个任务（避免多个并发）
  *   - STOP_COLLECT 立刻终止当前任务
  *   - DOM 找不到目标时静默退出，不报错
@@ -40,8 +40,9 @@
    */
   const SCROLL_BUDGET_RATIO = 0.25;
 
-  /** 在滚动底部连续多少次 scrollHeight 无变化即判定"到底" */
+  /** 到达页底后，允许连续等待新内容的轮数。 */
   const STILLNESS_LIMIT = 3;
+  const CREATOR_LIST_MIN_TIMEOUT_MS = 5 * 60 * 1000;
 
   /** G4 档位边界（条数）与对应间隔（毫秒） */
   const TIER_1_MAX = 20;
@@ -157,7 +158,7 @@
    * @param {number} limit - 最多取前 N 个；0/未传不限制
    * @returns {Array<{noteId: string, displayValue: string}>} 卡片描述数组（DOM 顺序）
    */
-  function collectFeedNoteCards(limit) {
+  function collectFeedNoteCards(limit, profilePath = null) {
     const seen = new Set();
     const out = [];
     try {
@@ -168,8 +169,14 @@
         // 切换搜索分类或筛选后，宿主可能保留已隐藏的旧卡片；只采当前渲染的结果。
         if (!a.getClientRects().length || getComputedStyle(a).visibility !== 'visible') continue;
         if (seen.has(nid)) continue;
-        seen.add(nid);
         const card = a.closest('[class*="note-item"], [class*="note-card"], section[data-index]') || a.parentElement;
+        if (profilePath) {
+          const path = new URL(a.getAttribute('href'), location.href).pathname;
+          const author = card?.querySelector?.('.author-wrapper a[href*="/user/profile/"]');
+          const authorPath = author ? new URL(author.getAttribute('href'), location.href).pathname.replace(/\/$/, '') : null;
+          if (authorPath ? authorPath !== profilePath : !path.startsWith(`${profilePath}/`)) continue;
+        }
+        seen.add(nid);
         const displayValue = card ? extractCardDisplayValue(card) : '';
         const summary = { noteId: nid, displayValue };
         if (card && typeof card.querySelector === 'function' && /^\/user\/profile\/[^/]+\/?$/i.test(new URL(location.href).pathname)) {
@@ -439,8 +446,7 @@
   }
 
   /**
-   * 按用户 count 估算所需滚动次数（G5: 不设硬上限）
-   * 真实终止由三个条件之一触发：达到此次数、STILLNESS_LIMIT 到底、用户手动停止
+   * 按用户 count 估算评论滚动或查找详情卡片的次数。
    * @param {number} count - 用户期望的总数量
    * @returns {number}
    */
@@ -475,7 +481,7 @@
     if (isContextInvalid) return;
     try {
       chrome.runtime.sendMessage(
-        { type: 'COLLECT_PROGRESS', stage, ...payload },
+        { type: 'COLLECT_PROGRESS', stage, creatorSessionId: currentTask?.creatorSessionId, ...payload },
         () => { void chrome.runtime.lastError; }
       );
     } catch (e) {
@@ -496,12 +502,22 @@
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
-  /** 获取会话中实际接收的笔记，避免分页虚拟列表只保留当前屏的卡片。 */
-  function getCreatorCollectedNoteIds() {
+  /** 补收刚渲染的博主卡片，并以本次实际入库的笔记作为进度。 */
+  function syncCreatorNoteCards(task, profilePath, finishList = false) {
+    if (new URL(location.href).pathname.replace(/\/$/, '') !== profilePath || isRiskControlActive()) {
+      return Promise.reject(new Error('博主主页已离开或出现访问限制，采集已结束'));
+    }
     return new Promise((resolve, reject) => {
       try {
-        chrome.runtime.sendMessage({ type: 'GET_CREATOR_COLLECTED_NOTE_IDS' }, response => {
+        const cards = collectFeedNoteCards(0, profilePath);
+        chrome.runtime.sendMessage({
+          type: 'SYNC_CREATOR_NOTE_CARDS',
+          creatorSessionId: task.creatorSessionId,
+          cards,
+          finishList,
+        }, response => {
           const error = chrome.runtime.lastError;
+          if (isInvalidatedContextError(error)) isContextInvalid = true;
           if (error || !response?.ok || !Array.isArray(response.noteIds)) {
             reject(new Error(response?.error || '无法确认本次博主笔记，请刷新后重试'));
             return;
@@ -537,7 +553,7 @@
 
     const count = parseTargetCount(options?.count, target);
     const maxAttempts = computeMaxAttempts(count);
-    const task = { target, count, scrolled: 0, stopped: false, failed: false };
+    const task = { target, count, scrolled: 0, stopped: false, failed: false, creatorSessionId: options?.creatorSessionId };
     currentTask = task;
 
     const scrollEl = findScrollTarget(target);
@@ -562,70 +578,58 @@
       return;
     }
 
-    // 快速完成路径（creator-notes）：博主页 DOM 可见笔记 >= count，跳过列表滚动阶段
-    // withDetail=true 仍进入详情阶段拿正文；withDetail=false 直接 done
-    if (target === 'creator-notes') {
-      let visibleIds = [];
-      try {
-        visibleIds = collectVisibleNoteIds(count + 5);
-      } catch (e) {
-        // visible 探测失败 → 走默认滚动流程
-      }
-      if (visibleIds.length >= count) {
-        notifyProgress('start', { target, count, maxAttempts: 0 });
-        try {
-          if (options?.withDetail && currentTask === task && !task.stopped) {
-            await runDetailPhase(task, count);
-          }
-        } catch (e) {
-          if (currentTask === task) {
-            task.failed = true;
-            notifyProgress('error', { target, message: e.message });
-            console.warn('[XHS Helper Collector] 任务异常:', e.message);
-          }
-        }
-        if (currentTask === task) {
-          if (!task.failed) {
-            const finalStage = task.stopped ? 'stopped' : 'done';
-            notifyProgress(finalStage, { target, scrolled: 0, reason: 'all-visible' });
-          }
-          currentTask = null;
-        }
-        return;
-      }
-    }
-
-    notifyProgress('start', { target, count, maxAttempts });
+    const creatorNotes = target === 'creator-notes';
+    // 为长列表保留足够的滚动时间，小目标也要能滚过高首屏。
+    const listDeadline = creatorNotes ? Date.now() + Math.max(
+      CREATOR_LIST_MIN_TIMEOUT_MS,
+      maxAttempts * (count <= TIER_2_MAX ? TIER_2_MAX_MS : TIER_3_MAX_MS),
+    ) : 0;
+    let reason;
+    notifyProgress('start', { target, count, maxAttempts: creatorNotes ? 0 : maxAttempts });
 
     try {
+      const profilePath = creatorNotes ? new URL(location.href).pathname.replace(/\/$/, '') : null;
+      let noteIds = creatorNotes ? await syncCreatorNoteCards(task, profilePath) : [];
       let lastHeight = readScrollHeight(scrollEl);
       let stillCount = 0;
-      for (let i = 0; i < maxAttempts; i++) {
-        // 当 currentTask 已被新任务取代，旧循环自然退出（不广播终态，由新任务接管）
+      while (creatorNotes ? noteIds.length < count : task.scrolled < maxAttempts) {
         if (currentTask !== task || task.stopped) break;
+        if (creatorNotes && Date.now() >= listDeadline) {
+          reason = 'list-timeout';
+          break;
+        }
+        if (creatorNotes && (new URL(location.href).pathname.replace(/\/$/, '') !== profilePath || isRiskControlActive())) {
+          throw new Error('博主主页已离开或出现访问限制，采集已结束');
+        }
+        const lastCount = noteIds.length;
         performScroll(scrollEl);
-        task.scrolled = i + 1;
+        task.scrolled++;
         const delay = computeIntervalMs(count);
-        notifyProgress('scroll', { target, scrolled: i + 1, nextDelayMs: delay });
+        notifyProgress('scroll', { target, scrolled: task.scrolled, nextDelayMs: delay });
         await sleep(delay);
-        // 只有到达底部且高度连续不变时才能判定到底；长列表可能多次滚动高度都不变。
+        if (currentTask !== task || task.stopped) break;
+        if (creatorNotes) noteIds = await syncCreatorNoteCards(task, profilePath);
+        if (currentTask !== task || task.stopped) break;
+        // 虚拟列表可能保持相同高度，仍可继续接纳新笔记。
         const h = readScrollHeight(scrollEl);
-        if (h === lastHeight && isAtScrollBottom(scrollEl, h)) {
+        if (noteIds.length === lastCount && h === lastHeight && isAtScrollBottom(scrollEl, h)) {
           stillCount++;
-          if (stillCount >= STILLNESS_LIMIT) break;
+          if (stillCount >= STILLNESS_LIMIT) {
+            reason = 'list-stalled';
+            break;
+          }
         } else {
           stillCount = 0;
           lastHeight = h;
         }
       }
 
-      // creator-notes + withDetail：列表阶段结束后进入详情阶段，逐个打开笔记 modal
-      // 触发详情 API 拦截 → 拿到正文/配图，由 service-worker 合并到 userNotes 入站
-      if (target === 'creator-notes' && options?.withDetail && currentTask === task && !task.stopped) {
-        await runDetailPhase(task, count);
+      if (creatorNotes && options?.withDetail && currentTask === task && !task.stopped) {
+        noteIds = await syncCreatorNoteCards(task, profilePath, true);
+        if (currentTask === task && !task.stopped) await runDetailPhase(task, noteIds.slice(0, count));
       }
     } catch (e) {
-      if (currentTask === task) {
+      if (currentTask === task && !task.stopped && !isContextInvalid) {
         task.failed = true;
         notifyProgress('error', { target, message: e.message });
         console.warn('[XHS Helper Collector] 任务异常:', e.message);
@@ -634,33 +638,12 @@
 
     // 只有"我仍是 currentTask"时才广播终态 + 清空（被取代时由新任务负责）
     if (currentTask === task) {
-      if (!task.failed) {
+      if (!task.failed && !isContextInvalid) {
         const finalStage = task.stopped ? 'stopped' : 'done';
-        notifyProgress(finalStage, { target, scrolled: task.scrolled });
+        notifyProgress(finalStage, { target, scrolled: task.scrolled, reason });
       }
       currentTask = null;
     }
-  }
-
-  /**
-   * 从当前 DOM 收集博主主页可见的笔记卡片，提取 noteId 数组
-   * 博主笔记卡可能使用 `/explore/{noteId}` 或 `/user/profile/{userId}/{noteId}`。
-   * 同一 noteId 可能在 DOM 中出现多次（hover/copy 等场景），按出现顺序去重
-   * @param {number} limit - 最多取前 N 条（与用户的 count 对齐）
-   * @returns {string[]} 唯一的 noteId 数组（按 DOM 顺序）
-   */
-  function collectVisibleNoteIds(limit) {
-    const seen = new Set();
-    const out = [];
-    for (const anchor of document.querySelectorAll(NOTE_CARD_LINKS)) {
-      const nid = noteIdFromCardLink(anchor);
-      if (!nid || !anchor.getClientRects().length || getComputedStyle(anchor).visibility !== 'visible') continue;
-      if (seen.has(nid)) continue;
-      seen.add(nid);
-      out.push(nid);
-      if (out.length >= limit) break;
-    }
-    return out;
   }
 
   /**
@@ -706,10 +689,10 @@
    *   - 每条之间按 G4 间隔等待，给 interceptor 留拦截时间
    *   - currentTask.stopped 立刻中断
    * @param {Object} task - 当前任务对象
-   * @param {number} count - 用户期望的总数量（用于 G4 档位计算）
+   * @param {string[]} noteIds - 会话中实际接收的笔记
    */
-  async function runDetailPhase(task, count) {
-    const noteIds = (await getCreatorCollectedNoteIds()).slice(0, count);
+  async function runDetailPhase(task, noteIds) {
+    const count = task.count;
     const profilePath = new URL(location.href).pathname;
     if (noteIds.length === 0) {
       notifyProgress('detail-start', { target: task.target, detailScrolled: 0, detailTotal: 0 });
@@ -813,7 +796,7 @@
    */
   function isRiskControlActive() {
     try {
-      const t = document.body ? (document.body.textContent || '') : '';
+      const t = document.body?.innerText ?? document.body?.textContent ?? '';
       return RISK_CONTROL_TEXT_PATTERN.test(t);
     } catch (e) {
       return false;
